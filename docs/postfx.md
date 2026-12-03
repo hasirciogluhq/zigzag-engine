@@ -2,7 +2,7 @@
 
 The image after the scene: an ordered stack of effects per camera, from an HDR colour input (plus optional depth) into an output (a texture or this frame's swapchain image). Used by the 3D renderer and the 2D renderer alike. Interface: `src/engine/interface/i_post_fx.hpp`. Implementation: `src/engine/postfx/` (`post_fx.cpp` stacks, effects, volumes; `post_render.cpp` shaders, pipelines, targets, passes). Shaders: `assets/shaders/postfx_*.hlsl` + `postfx_common.hlsli`.
 
-It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile (decision 5 in [plan.md](plan.md)). **`render.dll` does not use it yet**: the old bloom / tonemap / vignette still live in its post pass until the renderer is rewritten on top of this module (phase 3e).
+It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile. **`render.dll` does not use it yet**: the old bloom / tonemap / vignette still live in its post pass until the renderer is rewritten on top of this module (phase 3e).
 
 ## How to use it
 

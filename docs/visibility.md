@@ -2,7 +2,7 @@
 
 What can be seen: a world of bounding boxes, culled for any number of views in one call, plus plain spatial queries. Pure CPU on the shared thread pool: no GPU, no window, so a dedicated server can load it for network relevance (who is relevant to whom) as well as a renderer for culling. Interface: `src/engine/interface/i_visibility.hpp`. Implementation: `src/engine/visibility/`.
 
-**`render.dll` does not use it yet**: today everything submitted to the renderer is drawn. Wiring it in is part of the renderer split (phase 3e in [plan.md](plan.md)).
+**`render.dll` does not use it yet**: today everything submitted to the renderer is drawn. Wiring it in is part of the renderer split.
 
 ## How to use it
 
@@ -23,7 +23,7 @@ std::vector<std::vector<zigzag::VisibleItem_t>> visible;          // one array p
 world->cull(views, visible);                                      // views: camera, shadow views, 2D cameras ...
 ```
 
-Every call takes and returns arrays: never one call per object per frame (decision 11 in [plan.md](plan.md)). A world is not thread-safe; call it from one thread. `destroyWorld` frees a world early, otherwise the factory keeps it until the module is unloaded.
+Every call takes and returns arrays: never one call per object per frame. A world is not thread-safe; call it from one thread. `destroyWorld` frees a world early, otherwise the factory keeps it until the module is unloaded.
 
 ## What it gives
 

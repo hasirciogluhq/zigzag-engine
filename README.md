@@ -39,7 +39,6 @@ Everything is under [docs/](docs/README.md):
 | [Compression](docs/compression.md) | zstd, LZ4, gzip, zlib, Brotli |
 | [World](docs/world.md) | Entities, transform hierarchy, pawn / controller |
 | [Visibility](docs/visibility.md) | Culling and spatial queries |
-| [Plan](docs/plan.md) | What is planned next |
 | [Physics](docs/physics.md) | Characters, static world, ray tests |
 | [Animation](docs/animation.md) | Skinned models and pose math |
 | [Gameplay helpers](docs/gameplay.md) | Launch options, primitive meshes, particles, audio |

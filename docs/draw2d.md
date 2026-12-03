@@ -1,6 +1,6 @@
 # 2D drawer (`draw2d.dll`, `Draw2D001`)
 
-The one low-level 2D drawer. The retained GUI (`gui.dll`), the debug UI (`debugui.dll`) and the 2D world renderer (`render2d.dll`) all hand it triangle lists; none of them touches the GPU (decision 3 in [plan.md](plan.md)). It draws through `IGraphics` and gets its shaders from `IShaders`. Interface: `src/engine/interface/i_draw2d.hpp`. Implementation: `src/engine/draw2d/`. Shader: `assets/shaders/draw2d.hlsl`.
+The one low-level 2D drawer. The retained GUI (`gui.dll`), the debug UI (`debugui.dll`) and the 2D world renderer (`render2d.dll`) all hand it triangle lists; none of them touches the GPU. It draws through `IGraphics` and gets its shaders from `IShaders`. Interface: `src/engine/interface/i_draw2d.hpp`. Implementation: `src/engine/draw2d/`. Shader: `assets/shaders/draw2d.hlsl`.
 
 ## How to use it
 

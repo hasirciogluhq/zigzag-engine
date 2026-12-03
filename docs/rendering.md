@@ -1,6 +1,6 @@
 # Rendering (`render.dll`, `Renderer001`)
 
-Interface: `src/engine/interface/i_renderer.hpp` (`IRenderer`); types: `interface/render_types.hpp`. The renderer is **the 3D frame only** (phase 3e of [plan.md](plan.md)): it owns meshes, views, the pass order, sorting, batching / instancing, skinning uploads, debug lines and world-space text. It owns **no look and no policy** (decision 12):
+Interface: `src/engine/interface/i_renderer.hpp` (`IRenderer`); types: `interface/render_types.hpp`. The renderer is **the 3D frame only**: it owns meshes, views, the pass order, sorting, batching / instancing, skinning uploads, debug lines and world-space text. It owns **no look and no policy**:
 
 | Question | Answered by | Page |
 | --- | --- | --- |

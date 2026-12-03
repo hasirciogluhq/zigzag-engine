@@ -26,7 +26,7 @@ class IVars;
 // assets/shaders/lighting.hlsli. Technique: forward clustered (a froxel grid); without storage buffers on the device a
 // fixed light array in the uniform block and no clusters, behind the same interface.
 //
-// Order of use, main thread only (decision 11 of docs/plan.md: batches, never one call per object):
+// Order of use, main thread only (batches, never one call per object):
 //   initialize -> create / set / destroy lights any time
 //   every frame: beginFrame (drops last frame's submit() lights) -> submit(lights[])
 //     per view:  prepare(view, frame) -> the renderer draws frame.shadowViews into frame.shadowAtlas

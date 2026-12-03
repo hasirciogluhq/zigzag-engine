@@ -4,7 +4,7 @@ The engine's own player-facing GUI: menus, HUD, inventories, settings screens. T
 
 Interface: `src/engine/interface/i_gui.hpp`. Implementation: `src/engine/gui/` (`gui_tree.cpp` tree, roots, styles; `gui_layout.cpp` Yoga; `gui_input.cpp` hit testing, routing, focus, events; `gui_widgets.cpp` the widget types, lists, tooltips, text editing, `update`; `gui_draw.cpp` lists, transforms and the glyph atlas; `gui_animation.cpp` transitions and keyframes; `gui_binding.cpp` models, bindings, localization; `gui_files.cpp` screen files, style sheets, hot reload, `describe`). Yoga and nlohmann/json never leave the module. Text goes through `text.dll` (`IText`), files through `files.dll` (`files::readText` in a `threading::runThen` job, `IFiles::watch` for hot reload); the debug UI is a different module (`debugui`).
 
-Status: steps 5a–5e of [plan.md](plan.md): core, input, containers, text entry, motion and data, files, themes, localization, navigation, drag and drop, world-space roots, inspector. What is thinner than a browser is under [Limits](#limits).
+Status: core, input, containers, text entry, motion and data, files, themes, localization, navigation, drag and drop, world-space roots, inspector. What is thinner than a browser is under [Limits](#limits).
 
 ## Building a screen
 

@@ -315,7 +315,7 @@ target("audio")
     add_packages("miniaudio")
     engine_rpath()
 
--- The drawing and 2D modules (docs/plan.md). One shape for all: src/engine/<name>/*.cpp, <NAME>_BUILD, deps and packages.
+-- The drawing and 2D modules. One shape for all: src/engine/<name>/*.cpp, <NAME>_BUILD, deps and packages.
 local function engine_module(name, deps, packages)
     target(name)
         set_kind("shared")

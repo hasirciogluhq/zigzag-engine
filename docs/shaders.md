@@ -1,6 +1,6 @@
 # Shaders (`shaders.dll`, `Shaders001`; `shadercompiler.dll`, `ShaderCompiler001`)
 
-Two modules (decision 9 in [plan.md](plan.md)):
+Two modules:
 
 | Module | Interface | Holds | Present |
 | --- | --- | --- | --- |

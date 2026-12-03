@@ -24,7 +24,6 @@
 | [compression.md](compression.md) | `compression.dll`: zstd, LZ4, gzip, zlib, Brotli |
 | [world.md](world.md) | `world.dll`: entities, transform hierarchy, pawn / controller |
 | [visibility.md](visibility.md) | `visibility.dll`: culling and spatial queries |
-| [plan.md](plan.md) | The design behind the drawing and 2D modules, and what is still open |
 | [threads.md](threads.md) | `threads.dll`: the shared worker pool, main-thread queue, named threads, locks |
 | [security.md](security.md) | `crypto.dll`, `secrets.dll`, encrypted connections |
 | [vars.md](vars.md) | `vars.dll`: typed variables, layers, console commands, profiles, config files |

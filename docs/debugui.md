@@ -1,6 +1,6 @@
 # Debug UI (`debugui.dll`, `DebugUI001`)
 
-Dear ImGui adapted to the engine, for developer tools only: variables, a console, statistics, and panels any module or game adds. The player never sees it, and a shipped game may leave the module out. The player-facing GUI is a different module (`gui.dll`, see [plan.md](plan.md)). Interface: `src/engine/interface/i_debug_ui.hpp`. Implementation: `src/engine/debugui/` (`debug_ui.cpp`: context, input, drawing, panel registry, layout; `panels.cpp`: the built-in panels).
+Dear ImGui adapted to the engine, for developer tools only: variables, a console, statistics, and panels any module or game adds. The player never sees it, and a shipped game may leave the module out. The player-facing GUI is a different module (`gui.dll`, see [gui.md](gui.md)). Interface: `src/engine/interface/i_debug_ui.hpp`. Implementation: `src/engine/debugui/` (`debug_ui.cpp`: context, input, drawing, panel registry, layout; `panels.cpp`: the built-in panels).
 
 ## How it fits
 

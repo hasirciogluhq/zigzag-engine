@@ -25,7 +25,7 @@ lighting->upload();                     // outside a render pass
 //   scene pass: after bindPipeline, bindLighting(*graphics, lighting->bindings()); fog goes into the view block
 ```
 
-Every call is for the main thread and takes arrays (decision 11 of [plan.md](plan.md)). `prepare` may be called for several views in one frame; `upload` and the bindings then hold the last one, so a renderer does prepare → shadows → upload → scene per view.
+Every call is for the main thread and takes arrays. `prepare` may be called for several views in one frame; `upload` and the bindings then hold the last one, so a renderer does prepare → shadows → upload → scene per view.
 
 ## Lights
 
