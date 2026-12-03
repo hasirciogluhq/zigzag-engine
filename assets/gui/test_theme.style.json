@@ -1,0 +1,21 @@
+{
+    // Style sheet used by gui_test.cpp (GuiFiles.*).
+    "colors": {"accent": "#3080ff", "panel": [20, 20, 30, 255]},
+    "sizes": {"pad": 8},
+    "themes": {
+        "light": {"colors": {"accent": "#ff8000", "panel": "#f0f0f0"}},
+        "dark": {"colors": {"accent": "#3080ff", "panel": "#14141e"}}
+    },
+    "classes": {
+        "menu": {"width": 300, "padding": "$pad", "gap": 4, "background": "$panel"},
+        "menuButton": {
+            "height": 40,
+            "background": "$accent",
+            "transitions": [{"property": "background", "duration": 0.2, "easing": "ease-out"}],
+            ":hover": {"background": "#ffffff"}
+        }
+    },
+    "animations": {
+        "pulse": [{"time": 0, "opacity": 1}, {"time": 0.5, "opacity": 0.5}, {"time": 1, "opacity": 1}]
+    }
+}

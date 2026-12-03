@@ -1,10 +1,10 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/physics/physics_factory.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CPhysicsFactory, IPhysicsFactory, kPhysicsFactoryInterface)
+ZIGZAG_EXPOSE_INTERFACE(CPhysicsFactory, IPhysicsFactory, kPhysicsFactoryInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

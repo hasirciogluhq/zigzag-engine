@@ -1,10 +1,10 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/platform/platform.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CPlatform, IPlatform, kPlatformInterface)
+ZIGZAG_EXPOSE_INTERFACE(CPlatform, IPlatform, kPlatformInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

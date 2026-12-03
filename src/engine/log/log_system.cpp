@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-namespace game {
+namespace zigzag {
 namespace {
 
 constexpr std::size_t kQueueSize = 8192;
@@ -54,7 +54,7 @@ std::vector<std::pair<std::string, ELogLevel>> parseCategories(std::string_view 
 
 class CLogSystem final : public ILog {
 public:
-    // No spdlog::shutdown() here: other modules may still log while the process ends (see game::exitProcess).
+    // No spdlog::shutdown() here: other modules may still log while the process ends (see zigzag::exitProcess).
     ~CLogSystem() override {
         flush();
     }
@@ -77,13 +77,13 @@ public:
             sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(config.file, kMaxFileBytes, kMaxFiles));
         }
 
-        auto logger = std::make_shared<spdlog::async_logger>("game", sinks.begin(), sinks.end(), spdlog::thread_pool(),
+        auto logger = std::make_shared<spdlog::async_logger>("zigzag", sinks.begin(), sinks.end(), spdlog::thread_pool(),
                                                              spdlog::async_overflow_policy::overrun_oldest);
         logger->set_pattern("[%H:%M:%S.%e] [%l] [%t] %v");
         logger->set_level(spdlog::level::trace);  // filtering happens inside enabled()
         logger->flush_on(spdlog::level::err);
         // Flush once per second: even if the process is killed by a signal, everything except the last second stays in the log file.
-        spdlog::drop("game");
+        spdlog::drop("zigzag");
         spdlog::register_logger(logger);
         spdlog::flush_every(std::chrono::seconds(1));
 
@@ -129,9 +129,9 @@ private:
     std::shared_ptr<spdlog::logger> m_logger;
 };
 
-GAME_EXPOSE_INTERFACE(CLogSystem, ILog, kLogInterface)
+ZIGZAG_EXPOSE_INTERFACE(CLogSystem, ILog, kLogInterface)
 
 }  // namespace
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

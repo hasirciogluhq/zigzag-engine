@@ -18,7 +18,7 @@
 #include <cstdarg>
 #include <unordered_map>
 
-namespace game {
+namespace zigzag {
 namespace {
 
 constexpr float kCapsuleRadius = kCharacterRadius;  // i_physics.hpp: the ray test also uses the same values
@@ -189,4 +189,4 @@ RayHit_t CPhysicsSystem::raycast(const glm::vec3& origin, const glm::vec3& direc
     return {.hit = true, .distance = result.mFraction * maxDistance, .point = origin + offset * result.mFraction};
 }
 
-}  // namespace game
+}  // namespace zigzag

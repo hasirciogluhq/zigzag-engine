@@ -5,7 +5,7 @@
 #include <coroutine>
 #include <exception>
 
-namespace game::net {
+namespace zigzag::net {
 
 // Coroutine that runs as soon as it starts and destroys itself when it finishes (fire-and-forget).
 //   net::Task serve(INetwork& network) {
@@ -37,4 +37,4 @@ struct NextEvent {
     return NextEvent{network};
 }
 
-}  // namespace game::net
+}  // namespace zigzag::net

@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-namespace game {
+namespace zigzag {
 
 // Interface: IPhysicsFactory (PhysicsFactory001). Keeps every world it created alive.
 class CPhysicsFactory final : public IPhysicsFactory {
@@ -17,4 +17,4 @@ private:
     std::vector<std::unique_ptr<CPhysicsSystem>> m_worlds;
 };
 
-}  // namespace game
+}  // namespace zigzag

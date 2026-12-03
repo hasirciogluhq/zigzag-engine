@@ -1,0 +1,179 @@
+#pragma once
+
+// Graphics001 on SDL_GPU (Metal / Vulkan / D3D12, chosen at initialize). graphics.dll is the only module that
+// includes SDL_GPU headers; SDL does not leak out of this file (struct forward declarations only).
+
+#include "engine/graphics/api.hpp"
+#include "engine/core/handle_pool.hpp"
+#include "engine/interface/i_graphics.hpp"
+
+#include <array>
+#include <string>
+#include <vector>
+
+struct SDL_GPUBuffer;
+struct SDL_GPUCommandBuffer;
+struct SDL_GPUDevice;
+struct SDL_GPUGraphicsPipeline;
+struct SDL_GPURenderPass;
+struct SDL_GPUSampler;
+struct SDL_GPUShader;
+struct SDL_GPUTexture;
+struct SDL_Window;
+
+namespace zigzag {
+
+struct SdlBuffer_t {
+    SDL_GPUBuffer* buffer = nullptr;
+    uint32_t size = 0;
+};
+
+struct SdlTexture_t {
+    SDL_GPUTexture* texture = nullptr;
+    GpuTextureInfo_t info;
+    bool external = false;  // the swapchain image: SDL owns it
+};
+
+struct SdlSampler_t {
+    SDL_GPUSampler* sampler = nullptr;
+};
+
+struct SdlShader_t {
+    SDL_GPUShader* shader = nullptr;
+    uint32_t uniformBufferCount = 0;
+};
+
+struct SdlPipeline_t {
+    SDL_GPUGraphicsPipeline* pipeline = nullptr;
+    std::array<uint32_t, 2> uniformCounts{};  // per stage
+};
+
+// A GPU object whose handle is gone, released once the commands recorded before its destroy are submitted.
+struct SdlPendingRelease_t {
+    enum class EKind : uint8_t { kBuffer, kTexture, kSampler, kShader, kPipeline };
+    EKind kind = EKind::kBuffer;
+    void* object = nullptr;
+};
+
+class GRAPHICS_API CSdlGpuDevice final : public IGraphics {
+public:
+    CSdlGpuDevice() = default;
+    CSdlGpuDevice(const CSdlGpuDevice&) = delete;
+    CSdlGpuDevice& operator=(const CSdlGpuDevice&) = delete;
+    ~CSdlGpuDevice() override;
+
+    [[nodiscard]] bool initialize(const GraphicsDesc_t& desc) override;
+    void shutdown() override;
+    [[nodiscard]] const char* lastError() const override { return m_lastError.c_str(); }
+    [[nodiscard]] const GpuCaps_t& capabilities() const override { return m_caps; }
+    [[nodiscard]] bool supportsFormat(EGpuFormat format, EGpuTextureUsage usage) const override;
+    [[nodiscard]] const GpuStats_t& stats() const override;
+    void setVsync(bool enabled) override;
+    void resize(uint32_t width, uint32_t height) override;
+
+    [[nodiscard]] GpuBufferHandle_t createBuffer(const GpuBufferDesc_t& desc, std::span<const std::byte> initialData) override;
+    [[nodiscard]] GpuTextureHandle_t createTexture(const GpuTextureDesc_t& desc, std::span<const std::byte> initialPixels) override;
+    [[nodiscard]] GpuSamplerHandle_t createSampler(const GpuSamplerDesc_t& desc) override;
+    [[nodiscard]] GpuShaderHandle_t createShader(const GpuShaderDesc_t& desc) override;
+    [[nodiscard]] GpuPipelineHandle_t createPipeline(const GpuPipelineDesc_t& desc) override;
+    [[nodiscard]] GpuTextureInfo_t textureInfo(GpuTextureHandle_t texture) const override;
+
+    void destroy(GpuBufferHandle_t handle) override;
+    void destroy(GpuTextureHandle_t handle) override;
+    void destroy(GpuSamplerHandle_t handle) override;
+    void destroy(GpuShaderHandle_t handle) override;
+    void destroy(GpuPipelineHandle_t handle) override;
+
+    [[nodiscard]] std::optional<GpuFrame_t> beginFrame() override;
+    [[nodiscard]] std::optional<GpuFrame_t> currentFrame() const override;
+    void endFrame() override;
+    void submit() override;
+    void waitIdle() override;
+
+    void beginRenderPass(const GpuRenderPassDesc_t& pass) override;
+    void endRenderPass() override;
+    void bindPipeline(GpuPipelineHandle_t pipeline) override;
+    void bindVertexBuffer(uint32_t slot, GpuBufferHandle_t buffer, uint32_t offsetBytes) override;
+    void bindIndexBuffer(GpuBufferHandle_t buffer, EGpuIndexType type, uint32_t offsetBytes) override;
+    void bindTexture(EShaderStage stage, uint32_t slot, GpuTextureHandle_t texture, GpuSamplerHandle_t sampler) override;
+    void bindStorageBuffer(EShaderStage stage, uint32_t slot, GpuBufferHandle_t buffer) override;
+    void setUniformBytes(EShaderStage stage, uint32_t slot, std::span<const std::byte> data) override;
+    void setViewport(const GpuViewport_t& viewport) override;
+    void setScissor(const GpuScissor_t& scissor) override;
+    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex) override;
+    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex) override;
+
+    void updateBuffer(GpuBufferHandle_t buffer, uint32_t offsetBytes, std::span<const std::byte> data, EGpuUpdateMode mode) override;
+    void uploadTexture(const GpuTextureRegion_t& region, std::span<const std::byte> pixels) override;
+    void copyTexture(const GpuTextureRegion_t& from, const GpuTextureRegion_t& to) override;
+    void blitTexture(const GpuTextureRegion_t& from, const GpuTextureRegion_t& to, EGpuFilter filter) override;
+    void generateMips(GpuTextureHandle_t texture) override;
+
+    void pushDebugGroup(const char* name) override;
+    void popDebugGroup() override;
+
+    using IGraphics::readTexture;
+    [[nodiscard]] std::vector<std::byte> readTexture(const GpuTextureRegion_t& region) override;
+    [[nodiscard]] std::vector<std::byte> readBuffer(GpuBufferHandle_t buffer, uint32_t offsetBytes, uint32_t sizeBytes) override;
+
+private:
+    struct UniformSlot_t {
+        std::array<std::byte, kGpuMaxUniformBytes> data{};
+        uint32_t size = 0;
+        bool dirty = false;
+    };
+    struct TextureSlot_t {
+        SDL_GPUTexture* texture = nullptr;
+        SDL_GPUSampler* sampler = nullptr;
+        bool dirty = false;
+    };
+    struct StorageSlot_t {
+        SDL_GPUBuffer* buffer = nullptr;
+        bool dirty = false;
+    };
+    static constexpr size_t kStageCount = 2;
+
+    void fail(std::string message);
+    [[nodiscard]] bool applyPresentMode(bool vsync);
+    // The command buffer everything is recorded into, acquired on first use. nullptr when there is no device.
+    [[nodiscard]] SDL_GPUCommandBuffer* commands();
+    // Outside a render pass with a command buffer; otherwise records `what` as the error and returns nullptr.
+    [[nodiscard]] SDL_GPUCommandBuffer* copyCommands(const char* what);
+    void submitCommands();
+    void releaseNow(const SdlPendingRelease_t& item);
+    void release(SdlPendingRelease_t item);
+    void releasePending();
+    void markAllDirty();
+    [[nodiscard]] bool prepareDraw();
+    // Fills width/height of an empty region from the texture's mip size. nullptr if the texture is gone or the
+    // region is outside it.
+    [[nodiscard]] const SdlTexture_t* resolve(GpuTextureRegion_t& region) const;
+
+    GpuCaps_t m_caps;
+    mutable GpuStats_t m_stats;
+    std::string m_lastError;
+    std::string m_backendName;
+
+    SDL_Window* m_window = nullptr;
+    SDL_GPUDevice* m_device = nullptr;
+    SDL_GPUCommandBuffer* m_commands = nullptr;
+    SDL_GPURenderPass* m_pass = nullptr;
+    bool m_passDebugGroup = false;
+    GpuTextureHandle_t m_swapchainHandle;
+    bool m_frameActive = false;
+    std::vector<SdlPendingRelease_t> m_pending;
+
+    bool m_pipelineBound = false;
+    std::array<uint32_t, kStageCount> m_uniformCounts{};
+    std::array<std::array<UniformSlot_t, kGpuMaxUniformSlots>, kStageCount> m_uniforms;
+    std::array<std::array<TextureSlot_t, kGpuMaxTextureSlots>, kStageCount> m_textureSlots;
+    std::array<std::array<StorageSlot_t, kGpuMaxStorageSlots>, kStageCount> m_storageSlots;
+
+    CHandlePool<GpuBufferHandle_t, SdlBuffer_t> m_buffers;
+    CHandlePool<GpuTextureHandle_t, SdlTexture_t> m_textures;
+    CHandlePool<GpuSamplerHandle_t, SdlSampler_t> m_samplers;
+    CHandlePool<GpuShaderHandle_t, SdlShader_t> m_shaders;
+    CHandlePool<GpuPipelineHandle_t, SdlPipeline_t> m_pipelines;
+};
+
+}  // namespace zigzag

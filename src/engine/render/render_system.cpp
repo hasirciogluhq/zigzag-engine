@@ -1,92 +1,84 @@
 #include "engine/render/render_system.hpp"
 
-#include "engine/render/culling.hpp"
-#include "engine/render/passes/debug_pass.hpp"
-#include "engine/render/passes/post_pass.hpp"
-#include "engine/render/passes/scene_pass.hpp"
-#include "engine/render/passes/shadow_pass.hpp"
-#include "engine/render/passes/overlay_pass.hpp"
+#include "engine/interface/i_log.hpp"
+#include "engine/interface/i_post_fx.hpp"
+#include "engine/interface/i_shaders.hpp"
+#include "engine/interface/i_text.hpp"
+#include "engine/interface/i_vars.hpp"
+#include "engine/interface/i_visibility.hpp"
+#include "engine/render/vertex_layouts.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
+#include <tuple>
 #include <utility>
 
-#include <glm/geometric.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 #include <glm/matrix.hpp>
 
-namespace game {
+namespace zigzag {
 namespace {
 
-constexpr float kShadowDepthRange = 120.0f;  // distance of the light camera from its focus (meters)
+constexpr char kVarScale[] = "render_scale";
+constexpr char kVarInstancing[] = "render_instancing";
 
-uint32_t shadowMapSize(EShadowQuality quality) {
-    switch (quality) {
-        case EShadowQuality::kOff: return 0;
-        case EShadowQuality::kLow: return 1024;
-        case EShadowQuality::kMedium: return 2048;
-        case EShadowQuality::kHigh: return 4096;
+constexpr size_t kColor = 0;
+constexpr size_t kShadow = 1;
+
+constexpr std::array<EMaterialVariant, kDrawSlotCount> kSlotVariants{EMaterialVariant::kNone, EMaterialVariant::kSkinned,
+                                                                     EMaterialVariant::kInstanced, EMaterialVariant::kNone};
+
+[[nodiscard]] size_t slotIndex(EDrawSlot slot) {
+    return static_cast<size_t>(slot);
+}
+
+[[nodiscard]] GpuVertexLayout_t slotVertexLayout(EDrawSlot slot) {
+    switch (slot) {
+        case EDrawSlot::kStatic: return meshVertexLayout(EVertexLayout::kPosNormalUv, false);
+        case EDrawSlot::kSkinned: return meshVertexLayout(EVertexLayout::kPosNormalUvSkin, false);
+        case EDrawSlot::kInstanced: return meshVertexLayout(EVertexLayout::kPosNormalUv, true);
+        case EDrawSlot::kFullscreen: return {};
     }
-    return 0;
+    return {};
 }
 
-RenderSettings_t sanitized(RenderSettings_t settings) {
-    settings.renderScale = std::clamp(settings.renderScale, 0.25f, 2.0f);
-    settings.shadowExtent = std::max(settings.shadowExtent, 1.0f);
-    return settings;
-}
-
-// Sun ortho matrix covers the area around the camera. The focus is snapped to the texel grid so the shadow does not shimmer when the camera moves.
-glm::mat4 computeLightMatrix(const glm::vec3& cameraPosition, const glm::vec3& toSun, float extent, uint32_t shadowSize) {
-    const glm::vec3 up = std::abs(toSun.y) > 0.99f ? glm::vec3{0.0f, 0.0f, 1.0f} : glm::vec3{0.0f, 1.0f, 0.0f};
-    const glm::vec3 focus{cameraPosition.x, 0.0f, cameraPosition.z};
-    const glm::mat4 lightView = glm::lookAtRH(focus + toSun * kShadowDepthRange, focus, up);
-    const float texelSize = (2.0f * extent) / static_cast<float>(std::max(shadowSize, 1u));
-    const glm::vec3 focusLight{lightView * glm::vec4{focus, 1.0f}};
-    const glm::vec3 snap{std::round(focusLight.x / texelSize) * texelSize - focusLight.x,
-                         std::round(focusLight.y / texelSize) * texelSize - focusLight.y, 0.0f};
-    const glm::mat4 projection = glm::orthoRH_ZO(-extent, extent, -extent, extent, 1.0f, kShadowDepthRange * 2.0f);
-    return projection * glm::translate(glm::mat4{1.0f}, snap) * lightView;
-}
-
-gpu::Light_t makeGpuLight(const LightDesc_t& light) {
-    const glm::vec3 direction = glm::length(light.direction) > 0.0f ? glm::normalize(light.direction) : glm::vec3{0.0f, -1.0f, 0.0f};
-    return {.positionRange = glm::vec4{light.position, light.range},
-            .directionType = glm::vec4{direction, static_cast<float>(light.type == ELightType::kDirectional ? 0 : light.type == ELightType::kPoint ? 1 : 2)},
-            .colorIntensity = glm::vec4{light.color * light.intensity, 1.0f},
-            .cone = {std::cos(light.innerConeRadians), std::cos(light.outerConeRadians), 0.0f, 0.0f}};
-}
-
-gpu::FrameUniforms_t buildFrameUniforms(const SceneState_t& scene, const rhi::RhiFrameInfo_t& backbuffer, const CRenderTargets& targets,
-                                        bool shadowsEnabled) {
-    const EnvironmentDesc_t& env = scene.environment;
-    const PostProcessDesc_t& post = scene.post;
-    const glm::vec3 toSun = glm::length(env.sunDirection) > 0.0f ? -glm::normalize(env.sunDirection) : glm::vec3{0.0f, 1.0f, 0.0f};
-
-    gpu::FrameUniforms_t frame{};
-    frame.invViewProjection = glm::inverse(scene.viewProjection);
-    frame.cameraPosition = glm::vec4{scene.cameraPosition, 1.0f};
-    frame.sunDirection = glm::vec4{toSun, 0.0f};
-    frame.sunColor = glm::vec4{env.sunColor * env.sunIntensity, 1.0f};
-    frame.skyColor = glm::vec4{env.skyColor, 1.0f};
-    frame.horizonColor = glm::vec4{env.horizonColor, 1.0f};
-    frame.groundColor = glm::vec4{env.groundColor, 1.0f};
-    frame.params0 = {post.exposure, post.bloomStrength, env.fogDensity, 1.0f / static_cast<float>(std::max(targets.shadowSize(), 1u))};
-    frame.params1 = {static_cast<float>(targets.width()), static_cast<float>(targets.height()), scene.frame.timeSeconds,
-                     rhi::isSrgbFormat(backbuffer.format) ? 1.0f : 0.0f};
-    const auto lightCount = static_cast<uint32_t>(std::min<size_t>(scene.lights.size(), kMaxLights));
-    frame.params2 = {static_cast<float>(lightCount), env.ambientIntensity, post.bloomThreshold, post.vignette};
-    frame.params3 = {shadowsEnabled ? 1.0f : 0.0f, static_cast<float>(post.tonemapper), 0.0f, 0.0f};
-    for (uint32_t i = 0; i < lightCount; ++i) {
-        frame.lights[i] = makeGpuLight(scene.lights[i]);
+[[nodiscard]] MaterialViewBlock_t viewBlock(const glm::mat4& viewProjection, const glm::vec3& eye, float time, const Fog_t* fog,
+                                            uint32_t width, uint32_t height) {
+    const glm::vec2 size{static_cast<float>(std::max(width, 1u)), static_cast<float>(std::max(height, 1u))};
+    MaterialViewBlock_t block{.viewProjection = viewProjection,
+                              .invViewProjection = glm::inverse(viewProjection),
+                              .cameraPosition = glm::vec4{eye, time},
+                              .viewport = glm::vec4{size, 1.0f / size.x, 1.0f / size.y}};
+    if (fog != nullptr) {
+        block.fog = glm::vec4{fog->color, fog->density};
     }
-    return frame;
+    return block;
+}
+
+// Near / far planes of a perspectiveRH_ZO or orthoRH_ZO projection.
+struct Planes_t {
+    float nearPlane = 0.1f;
+    float farPlane = 100.0f;
+    bool orthographic = false;
+};
+
+[[nodiscard]] Planes_t projectionPlanes(const glm::mat4& projection) {
+    const float a = projection[2][2];
+    const float b = projection[3][2];
+    Planes_t planes;
+    planes.orthographic = std::abs(projection[2][3]) < 1e-6f;
+    if (a == 0.0f) {
+        return planes;
+    }
+    planes.nearPlane = b / a;
+    if (planes.orthographic) {
+        planes.farPlane = planes.nearPlane - 1.0f / a;
+    } else if (a + 1.0f != 0.0f) {
+        planes.farPlane = b / (a + 1.0f);
+    }
+    return planes;
 }
 
 }  // namespace
-
-CRenderSystem::CRenderSystem() = default;
 
 CRenderSystem::~CRenderSystem() {
     shutdown();
@@ -94,7 +86,7 @@ CRenderSystem::~CRenderSystem() {
 
 bool CRenderSystem::fail(std::string message) {
     m_lastError = std::move(message);
-    std::cerr << "render: " << m_lastError << "\n";
+    ZIGZAG_LOG_ERROR("render", "{}", m_lastError);
     return false;
 }
 
@@ -102,294 +94,597 @@ bool CRenderSystem::fail(std::string message) {
 // lifecycle
 // ---------------------------------------------------------------------------
 
-bool CRenderSystem::createPasses() {
-    m_passes.clear();
-    m_passes.push_back(std::make_unique<CShadowPass>());
-    m_passes.push_back(std::make_unique<CScenePass>());
-    m_passes.push_back(std::make_unique<CDebugPass>());
-    m_passes.push_back(std::make_unique<CPostPass>());
-    m_passes.push_back(std::make_unique<COverlayPass>());
-
-    const PassInitContext_t context{.device = *m_device, .shaders = m_shaders, .resources = m_resources};
-    for (const auto& pass : m_passes) {
-        if (!pass->create(context)) {
-            return fail("could not create pass: " + m_device->lastError());
-        }
-    }
-    return true;
-}
-
 bool CRenderSystem::initialize(const RendererDesc_t& desc) {
     if (m_initialized) {
-        return fail("renderer is already initialized");
+        return fail("the renderer is already initialized");
     }
-    m_settings = sanitized(desc.settings);
+    if (desc.graphics == nullptr || desc.shaders == nullptr || desc.materials == nullptr) {
+        return fail("RendererDesc_t needs graphics, shaders and materials, initialized by the host");
+    }
+    m_graphics = desc.graphics;
+    m_shaders = desc.shaders;
+    m_materials = desc.materials;
+    m_lighting = desc.lighting;
+    m_visibility = desc.visibility;
+    m_postfx = desc.postfx;
+    m_text = desc.text;
+    m_vars = desc.vars;
 
-    std::string error;
-    m_device = rhi::createRhiDevice(desc.backend, error);
-    if (m_device == nullptr) {
-        return fail(error);
-    }
-    if (!m_device->initialize({.surface = desc.surface, .vsync = m_settings.vsync, .debugLayer = desc.debugLayer})) {
-        const std::string deviceError = m_device->lastError();
-        m_device.reset();
-        return fail(deviceError);
-    }
-
-    m_shaders.bind(m_device.get());
-    if (!m_resources.initialize(*m_device) || !createPasses()) {
-        const std::string message = m_lastError.empty() ? m_resources.lastError() : m_lastError;
+    const GpuCaps_t& caps = m_graphics->capabilities();
+    m_depthFormat = caps.depthFormat;
+    m_meshes.bind(m_graphics);
+    if (!registerColorPasses()) {
+        const std::string message = m_lastError;
         shutdown();
         return fail(message);
     }
-
-    const rhi::RhiCaps_t& caps = m_device->caps();
-    m_caps = {.backend = caps.backend,
-              .backendName = caps.backendName,
-              .shaderLanguage = caps.shaderLanguage == rhi::EShaderLanguage::kMsl ? "MSL" : caps.shaderLanguage == rhi::EShaderLanguage::kHlsl ? "HLSL" : "SPIR-V",
-              .maxTextureSize = caps.maxTextureSize,
-              .maxLights = kMaxLights,
+    m_lines.load(*m_shaders, m_depthFormat);
+    m_worldText.load(*m_graphics, *m_shaders, m_depthFormat);
+    if (m_vars != nullptr) {
+        m_vars->define({.name = kVarScale,
+                        .description = "HDR target size per view pixel (the image is scaled to the view)",
+                        .defaultValue = 1.0f,
+                        .minimum = 0.25f,
+                        .maximum = 2.0f});
+        m_vars->define({.name = kVarInstancing,
+                        .description = "draw equal (material, mesh) runs as one instanced draw",
+                        .defaultValue = true});
+    }
+    m_caps = {.backendName = caps.backendName, .maxTextureSize = caps.maxTextureSize, .maxViews = kMaxViews,
               .depthZeroToOne = caps.depthZeroToOne};
     m_initialized = true;
     m_lastError.clear();
     return true;
 }
 
+// Frees everything the renderer made on the host's device; the modules it was given stay.
 void CRenderSystem::shutdown() {
-    if (m_device != nullptr) {
-        m_device->waitIdle();
-        for (const auto& pass : m_passes) {
-            pass->destroy(*m_device);
-        }
-        m_passes.clear();
-        m_targets.release(*m_device);
-        m_resources.shutdown();
-        m_shaders.destroy();
-        m_device->shutdown();
-        m_device.reset();
+    if (m_graphics != nullptr) {
+        m_meshes.destroyAll();
+        m_targets.destroyAll(*m_graphics);
+        m_instanceBuffer.destroy(*m_graphics);
+        m_lines.destroy(*m_graphics);
+        m_worldText.destroy(*m_graphics);
     }
-    m_scene.submitted.clear();
-    m_scene.boneMatrices.clear();
-    m_scene.lights.clear();
-    m_scene.debugVertices.clear();
+    m_meshes.bind(nullptr);
+    m_graphics = nullptr;
+    m_shaders = nullptr;
+    m_materials = nullptr;
+    m_lighting = nullptr;
+    m_visibility = nullptr;
+    m_postfx = nullptr;
+    m_text = nullptr;
+    m_vars = nullptr;
+    m_passes = {};
+    m_shadowFormat = EGpuFormat::kUndefined;
+    m_viewDescs.clear();
+    m_views.clear();
+    m_items.clear();
+    m_bones.clear();
+    m_instances.clear();
+    for (auto& tables : m_tables) {
+        for (PreparedTable_t& table : tables) {
+            table = {};
+        }
+    }
     m_initialized = false;
 }
 
-void CRenderSystem::applySettings(const RenderSettings_t& settings) {
-    const RenderSettings_t next = sanitized(settings);
-    if (m_initialized && next.vsync != m_settings.vsync) {
-        m_device->setVsync(next.vsync);
+bool CRenderSystem::registerColorPasses() {
+    constexpr std::array<const char*, kDrawSlotCount> kNames{"render-color", "render-color-skinned", "render-color-instanced",
+                                                            "render-color-fullscreen"};
+    for (size_t slot = 0; slot < kDrawSlotCount; ++slot) {
+        MaterialPassDesc_t desc{.name = kNames[slot],
+                                .kind = EMaterialPass::kColor,
+                                .vertexLayout = slotVertexLayout(static_cast<EDrawSlot>(slot)),
+                                .colorTargetCount = 1,
+                                .depthFormat = m_depthFormat};
+        desc.colorFormats[0] = kHdrFormat;
+        m_passes[kColor][slot] = m_materials->registerPass(desc);
+        if (!m_passes[kColor][slot].valid()) {
+            return fail(std::string{"could not register the material pass "} + kNames[slot] + ": " + m_materials->lastError());
+        }
     }
-    m_settings = next;  // shadow size and render scale rebuild the targets in the next endFrame
+    return true;
+}
+
+// Shadow passes follow lighting's atlas format and bias; registered again when those change.
+void CRenderSystem::ensureShadowPasses(EGpuFormat format, float biasConstant, float biasSlope) {
+    if (m_shadowFormat == format && m_shadowBiasConstant == biasConstant && m_shadowBiasSlope == biasSlope) {
+        return;
+    }
+    constexpr std::array<const char*, kDrawSlotCount> kNames{"render-shadow", "render-shadow-skinned", "render-shadow-instanced", ""};
+    for (size_t slot = 0; slot < slotIndex(EDrawSlot::kFullscreen); ++slot) {
+        m_passes[kShadow][slot] = m_materials->registerPass({.name = kNames[slot],
+                                                              .kind = EMaterialPass::kShadow,
+                                                              .vertexLayout = slotVertexLayout(static_cast<EDrawSlot>(slot)),
+                                                              .colorTargetCount = 0,
+                                                              .depthFormat = format,
+                                                              .depthBiasConstant = biasConstant,
+                                                              .depthBiasSlope = biasSlope});
+    }
+    m_passes[kShadow][slotIndex(EDrawSlot::kFullscreen)] = {};
+    m_shadowFormat = format;
+    m_shadowBiasConstant = biasConstant;
+    m_shadowBiasSlope = biasSlope;
 }
 
 // ---------------------------------------------------------------------------
-// resources
+// meshes
 // ---------------------------------------------------------------------------
 
 MeshHandle_t CRenderSystem::createMesh(const MeshDesc_t& desc) {
-    const MeshHandle_t handle = m_initialized ? m_resources.createMesh(desc) : MeshHandle_t{};
+    std::string error;
+    const MeshHandle_t handle = m_meshes.create(desc, error);
     if (!handle.valid()) {
-        m_lastError = m_resources.lastError();
+        m_lastError = std::move(error);
     }
     return handle;
 }
 
 void CRenderSystem::destroyMesh(MeshHandle_t mesh) {
-    if (m_initialized) m_resources.destroyMesh(mesh);
-}
-
-TextureHandle_t CRenderSystem::createTexture(const TextureDesc_t& desc) {
-    const TextureHandle_t handle = m_initialized ? m_resources.createTexture(desc) : TextureHandle_t{};
-    if (!handle.valid()) {
-        m_lastError = m_resources.lastError();
+    if (m_initialized) {
+        m_meshes.destroy(mesh);
     }
-    return handle;
-}
-
-void CRenderSystem::destroyTexture(TextureHandle_t texture) {
-    if (m_initialized) m_resources.destroyTexture(texture);
-}
-
-MaterialHandle_t CRenderSystem::createMaterial(const MaterialDesc_t& desc) {
-    return m_initialized ? m_resources.createMaterial(desc) : MaterialHandle_t{};
-}
-
-void CRenderSystem::updateMaterial(MaterialHandle_t material, const MaterialDesc_t& desc) {
-    if (m_initialized) m_resources.updateMaterial(material, desc);
-}
-
-void CRenderSystem::destroyMaterial(MaterialHandle_t material) {
-    if (m_initialized) m_resources.destroyMaterial(material);
 }
 
 // ---------------------------------------------------------------------------
-// frame
+// submission
 // ---------------------------------------------------------------------------
 
 void CRenderSystem::beginFrame(const FrameDesc_t& frame) {
-    m_scene.frame = frame;
-    m_scene.submitted.clear();
-    m_scene.boneMatrices.clear();
-    m_scene.lights.clear();
-    m_scene.debugVertices.clear();
+    m_frame = frame;
+    m_viewDescs.clear();
+    m_items.clear();
+    m_bones.clear();
+    m_lines.clear();
+    m_worldText.clear();
 }
 
-void CRenderSystem::submit(const DrawItem_t& item) {
+void CRenderSystem::setView(const ViewDesc_t& view) {
+    if (m_initialized && m_viewDescs.size() < kMaxViews) {
+        m_viewDescs.push_back(view);
+    }
+}
+
+void CRenderSystem::addItem(const DrawItem_t& item) {
+    if (item.layer >= kMaxRenderLayers) {
+        return;
+    }
+    const size_t boneCount = std::min<size_t>(item.bones.size(), kMaxBones);
+    m_items.push_back({.mesh = item.mesh,
+                       .material = item.material,
+                       .transform = item.transform,
+                       .visibility = item.visibility,
+                       .boneOffset = static_cast<uint32_t>(m_bones.size()),
+                       .boneCount = static_cast<uint32_t>(boneCount),
+                       .layer = item.layer,
+                       .castShadow = item.castShadow,
+                       .fullscreen = item.fullscreen});
+    m_bones.insert(m_bones.end(), item.bones.begin(), item.bones.begin() + static_cast<std::ptrdiff_t>(boneCount));
+}
+
+void CRenderSystem::submit(std::span<const DrawItem_t> items) {
     if (!m_initialized) {
         return;
     }
-    SubmittedDraw_t draw{.item = item};
-    draw.item.bones = {};  // the span belongs to the caller; the matrices are copied below
-    const size_t boneCount = std::min<size_t>(item.bones.size(), kMaxBones);
-    draw.boneOffset = static_cast<uint32_t>(m_scene.boneMatrices.size());
-    draw.boneCount = static_cast<uint32_t>(boneCount);
-    m_scene.boneMatrices.insert(m_scene.boneMatrices.end(), item.bones.begin(), item.bones.begin() + static_cast<std::ptrdiff_t>(boneCount));
-    m_scene.submitted.push_back(draw);
+    m_items.reserve(m_items.size() + items.size());
+    for (const DrawItem_t& item : items) {
+        addItem(item);
+    }
 }
 
-void CRenderSystem::submitLight(const LightDesc_t& light) {
-    if (m_initialized && m_scene.lights.size() < kMaxLights) {
-        m_scene.lights.push_back(light);
+void CRenderSystem::submit(const DrawItem_t& item) {
+    if (m_initialized) {
+        addItem(item);
+    }
+}
+
+void CRenderSystem::submitText(const WorldText_t& text) {
+    if (m_initialized && m_text != nullptr) {
+        m_worldText.add(*m_text, text);
     }
 }
 
 void CRenderSystem::submitDebugLine(const glm::vec3& from, const glm::vec3& to, const glm::vec4& color) {
-    if (m_initialized && m_scene.debugVertices.size() < static_cast<size_t>(kMaxDebugLines) * 2) {
-        m_scene.debugVertices.push_back({.position = from, .color = color});
-        m_scene.debugVertices.push_back({.position = to, .color = color});
+    if (m_initialized) {
+        m_lines.add(from, to, color);
     }
 }
 
-void CRenderSystem::setOverlay(RenderOverlayFn overlay, void* user) {
-    m_scene.overlay = overlay;
-    m_scene.overlayUser = user;
+// ---------------------------------------------------------------------------
+// frame: CPU side
+// ---------------------------------------------------------------------------
+
+bool CRenderSystem::instancingEnabled() const {
+    return m_vars == nullptr || !m_vars->defined(kVarInstancing) || m_vars->getBool(kVarInstancing);
 }
 
-void* CRenderSystem::nativeDevice() const {
-    return m_initialized ? m_device->nativeDevice() : nullptr;
+std::array<const PreparedTable_t*, kDrawSlotCount> CRenderSystem::tablesOf(EPassKind kind) const {
+    const auto& tables = m_tables[static_cast<size_t>(kind)];
+    return {&tables[0], &tables[1], &tables[2], &tables[3]};
 }
 
-// Converts handles to pointers, applies frustum culling, and sorts the opaque/transparent lists.
-void CRenderSystem::resolveDraws() {
-    SceneState_t& scene = m_scene;
-    scene.draws.clear();
-    scene.opaque.clear();
-    scene.blended.clear();
+LightingView_t CRenderSystem::lightingView(const View_t& view) const {
+    return {.view = view.desc.view,
+            .projection = view.desc.projection,
+            .nearPlane = view.nearPlane,
+            .farPlane = view.farPlane,
+            .width = view.hdrWidth,
+            .height = view.hdrHeight};
+}
 
-    const culling::Frustum_t frustum = culling::makeFrustum(scene.viewProjection);
-    const MaterialHandle_t fallbackMaterial = m_resources.defaultMaterial();
+// Views against their targets: the rectangle, the HDR size, the camera.
+void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
+    m_views.clear();
+    float scale = 1.0f;
+    if (m_vars != nullptr && m_vars->defined(kVarScale)) {
+        scale = std::clamp(m_vars->getFloat(kVarScale), 0.25f, 2.0f);
+    }
+    for (const ViewDesc_t& desc : m_viewDescs) {
+        View_t view{.desc = desc};
+        uint32_t targetWidth = 0;
+        uint32_t targetHeight = 0;
+        if (!desc.target.valid()) {
+            if (!frame) {
+                continue;  // no swapchain image this frame (minimized, off-screen device)
+            }
+            view.target = frame->target;
+            view.targetFormat = frame->format;
+            view.swapchain = true;
+            targetWidth = frame->width;
+            targetHeight = frame->height;
+        } else {
+            const GpuTextureInfo_t info = m_graphics->textureInfo(desc.target);
+            if (info.format == EGpuFormat::kUndefined || isDepthFormat(info.format)) {
+                m_lastError = "setView: the target is not a live colour texture";
+                continue;
+            }
+            view.target = desc.target;
+            view.targetFormat = info.format;
+            targetWidth = info.width;
+            targetHeight = info.height;
+        }
+        const uint32_t x = std::min(desc.x, targetWidth);
+        const uint32_t y = std::min(desc.y, targetHeight);
+        const uint32_t width = desc.width == 0 ? targetWidth - x : std::min(desc.width, targetWidth - x);
+        const uint32_t height = desc.height == 0 ? targetHeight - y : std::min(desc.height, targetHeight - y);
+        if (width == 0 || height == 0) {
+            continue;
+        }
+        view.rect = {.texture = view.target, .x = x, .y = y, .width = width, .height = height};
+        view.wholeTarget = x == 0 && y == 0 && width == targetWidth && height == targetHeight;
+        view.hdrWidth = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(width) * scale)));
+        view.hdrHeight = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(height) * scale)));
+        view.viewInverse = glm::inverse(desc.view);
+        view.eye = glm::vec3{view.viewInverse[3]};
+        const Planes_t planes = projectionPlanes(desc.projection);
+        view.nearPlane = planes.nearPlane;
+        view.farPlane = planes.farPlane;
+        view.orthographic = planes.orthographic;
+        m_views.push_back(std::move(view));
+    }
+}
 
-    for (const SubmittedDraw_t& submitted : scene.submitted) {
-        const DrawItem_t& item = submitted.item;
-        const GpuMesh_t* mesh = m_resources.find(item.mesh);
+// Every view's lights and shadow views. The last view prepared is the first one drawn; the others are prepared
+// again when they are drawn (lighting keeps one view's GPU data at a time).
+void CRenderSystem::prepareLighting() {
+    if (m_lighting == nullptr) {
+        return;
+    }
+    for (size_t index = m_views.size(); index-- > 0;) {
+        m_lighting->prepare(lightingView(m_views[index]), m_views[index].lighting);
+    }
+    m_lastPreparedView = 0;
+}
+
+// One cull for every camera view and every shadow view of the frame.
+void CRenderSystem::cullViews() {
+    m_cullViews.clear();
+    m_firstShadowCullView.clear();
+    for (const View_t& view : m_views) {
+        m_cullViews.push_back({.viewProjection = view.desc.projection * view.desc.view, .eye = view.eye, .layerMask = view.desc.layerMask});
+    }
+    for (const View_t& view : m_views) {
+        m_firstShadowCullView.push_back(m_cullViews.size());
+        for (const ShadowView_t& shadow : view.lighting.shadowViews) {
+            m_cullViews.push_back({.viewProjection = shadow.viewProjection,
+                                   .eye = shadow.eye,
+                                   .farDistance = shadow.farDistance,
+                                   .layerMask = view.desc.layerMask});
+        }
+    }
+    if (m_visibility != nullptr) {
+        m_visibility->cull(m_cullViews, m_culled);
+    } else {
+        m_culled.clear();
+    }
+}
+
+bool CRenderSystem::visibleIn(const FrameItem_t& item, size_t cullView, uint32_t layerMask) const {
+    if (((layerMask >> item.layer) & 1u) == 0) {
+        return false;
+    }
+    if (item.visibility == 0 || item.fullscreen || m_visibility == nullptr || cullView >= m_culled.size()) {
+        return true;
+    }
+    const std::vector<VisibleItem_t>& visible = m_culled[cullView];
+    const auto found = std::ranges::lower_bound(visible, item.visibility, {}, &VisibleItem_t::handle);
+    return found != visible.end() && found->handle == item.visibility;
+}
+
+// One IMaterials::prepare per variant for every material of the frame (never one call per object).
+void CRenderSystem::prepareMaterials(EPassKind kind) {
+    auto& tables = m_tables[static_cast<size_t>(kind)];
+    for (PreparedTable_t& table : tables) {
+        table.ids.clear();
+        table.prepared.clear();
+    }
+    const bool shadow = kind == EPassKind::kShadow;
+    std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> staticDraws;
+    for (const FrameItem_t& item : m_items) {
+        if (shadow && (item.fullscreen || !item.castShadow)) {
+            continue;
+        }
+        if (item.fullscreen) {
+            tables[slotIndex(EDrawSlot::kFullscreen)].ids.push_back(item.material);
+            continue;
+        }
+        const GpuMesh_t* mesh = m_meshes.find(item.mesh);
         if (mesh == nullptr) {
             continue;
         }
-        MaterialHandle_t materialHandle = item.material.valid() ? item.material : fallbackMaterial;
-        const MaterialDesc_t* material = m_resources.find(materialHandle);
-        if (material == nullptr) {
-            materialHandle = fallbackMaterial;
-            material = m_resources.find(materialHandle);
-        }
-
-        const glm::vec3 localCenter = (mesh->boundsMin + mesh->boundsMax) * 0.5f;
-        const bool skinned = mesh->layout == EVertexLayout::kPosNormalUvSkin;
-        // Bind-pose bounds can be exceeded during animation (a raised arm): skinned meshes get a radius margin.
-        const float localRadius = glm::length(mesh->boundsMax - mesh->boundsMin) * (skinned ? 0.75f : 0.5f);
-        const glm::vec3 center{item.transform * glm::vec4{localCenter, 1.0f}};
-        const bool visible = culling::intersectsSphere(frustum, center, localRadius * culling::maxAxisScale(item.transform));
-        const bool blended = material->blend == EBlendMode::kAlphaBlend;
-        const bool castShadow = item.castShadow && material->castShadow && !blended;
-        if (!visible) {
-            ++m_stats.drawsCulled;
-        }
-        if (!visible && !castShadow) {
-            continue;
-        }
-
-        const uint32_t pipelineKey = CScenePass::pipelineKeyFor(*material, skinned);
-        const glm::vec3 toCamera = center - scene.cameraPosition;
-        scene.draws.push_back({.mesh = mesh,
-                               .material = material,
-                               .baseTexture = m_resources.baseTextureFor(*material),
-                               .model = item.transform,
-                               .sortKey = (static_cast<uint64_t>(pipelineKey) << 48) | (static_cast<uint64_t>(materialHandle.index) << 24) | item.mesh.index,
-                               .distanceSquared = glm::dot(toCamera, toCamera),
-                               .pipelineKey = pipelineKey,
-                               .castShadow = castShadow,
-                               .skinned = skinned,
-                               .boneOffset = submitted.boneOffset,
-                               .boneCount = submitted.boneCount});
-        if (visible) {
-            (blended ? scene.blended : scene.opaque).push_back(static_cast<uint32_t>(scene.draws.size() - 1));
+        if (mesh->layout == EVertexLayout::kPosNormalUvSkin) {
+            tables[slotIndex(EDrawSlot::kSkinned)].ids.push_back(item.material);
+        } else {
+            tables[slotIndex(EDrawSlot::kStatic)].ids.push_back(item.material);
+            staticDraws.emplace_back(item.material, mesh);
         }
     }
-
-    const auto& draws = scene.draws;
-    std::ranges::sort(scene.opaque, {}, [&draws](uint32_t index) { return draws[index].sortKey; });
-    std::ranges::sort(scene.blended, std::greater<>{}, [&draws](uint32_t index) { return draws[index].distanceSquared; });
+    // The instanced variant only for materials drawn more than once with one mesh.
+    if (instancingEnabled()) {
+        std::ranges::sort(staticDraws, [](const auto& a, const auto& b) {
+            return std::tie(a.first.index, a.first.generation, a.second) < std::tie(b.first.index, b.first.generation, b.second);
+        });
+        for (size_t i = 1; i < staticDraws.size(); ++i) {
+            if (staticDraws[i] == staticDraws[i - 1]) {
+                tables[slotIndex(EDrawSlot::kInstanced)].ids.push_back(staticDraws[i].first);
+            }
+        }
+    }
+    for (size_t slot = 0; slot < kDrawSlotCount; ++slot) {
+        PreparedTable_t& table = tables[slot];
+        const MaterialPassId_t pass = m_passes[static_cast<size_t>(kind)][slot];
+        sortUnique(table.ids);
+        table.prepared.assign(table.ids.size(), PreparedMaterial_t{});
+        if (!table.ids.empty() && pass.valid()) {
+            m_materials->prepare(table.ids, pass, kSlotVariants[slot], table.prepared);
+        }
+    }
 }
 
-void CRenderSystem::prepareScene(uint32_t shadowSize) {
-    SceneState_t& scene = m_scene;
-    scene.viewProjection = scene.view.projection * scene.view.view;
-    scene.cameraPosition = glm::vec3{glm::inverse(scene.view.view)[3]};
+// Per view: the colour batches of the items it shows and the batches of each of its shadow views.
+void CRenderSystem::buildViewBatches() {
+    m_instances.clear();
+    const bool instancing = instancingEnabled();
+    for (size_t index = 0; index < m_views.size(); ++index) {
+        View_t& view = m_views[index];
+        const uint32_t layerMask = view.desc.layerMask;
+        view.color.clear();
+        view.shadows.assign(view.lighting.shadowViews.size(), {});
 
-    const glm::vec3 sun = scene.environment.sunDirection;
-    const glm::vec3 toSun = glm::length(sun) > 0.0f ? -glm::normalize(sun) : glm::vec3{0.0f, 1.0f, 0.0f};
-    scene.lightViewProjection = computeLightMatrix(scene.cameraPosition, toSun, m_settings.shadowExtent, shadowSize);
-    resolveDraws();
+        m_visibleScratch.clear();
+        for (uint32_t i = 0; i < m_items.size(); ++i) {
+            const FrameItem_t& item = m_items[i];
+            if (((layerMask >> item.layer) & 1u) == 0) {
+                continue;
+            }
+            if (visibleIn(item, index, layerMask)) {
+                m_visibleScratch.push_back(i);
+            } else {
+                ++m_stats.culled;
+            }
+        }
+        m_stats.visible += static_cast<uint32_t>(m_visibleScratch.size());
+        BatchInput_t input{.items = m_items, .meshes = &m_meshes, .tables = tablesOf(EPassKind::kColor), .eye = view.eye, .instancing = instancing};
+        const BatchCounts_t counts = buildBatches(input, m_visibleScratch, view.color, m_instances);
+        m_stats.fallbacks += counts.fallbacks;
+        m_stats.notDrawn += counts.notDrawn;
+
+        input.tables = tablesOf(EPassKind::kShadow);
+        for (size_t s = 0; s < view.lighting.shadowViews.size(); ++s) {
+            m_visibleScratch.clear();
+            const size_t cullView = m_firstShadowCullView[index] + s;
+            for (uint32_t i = 0; i < m_items.size(); ++i) {
+                const FrameItem_t& item = m_items[i];
+                if (item.castShadow && !item.fullscreen && visibleIn(item, cullView, layerMask)) {
+                    m_visibleScratch.push_back(i);
+                }
+            }
+            input.eye = view.lighting.shadowViews[s].eye;
+            std::ignore = buildBatches(input, m_visibleScratch, view.shadows[s], m_instances);
+        }
+    }
 }
 
-void CRenderSystem::renderFrame(const rhi::RhiFrameInfo_t& backbuffer) {
-    const uint32_t width = std::max(1u, static_cast<uint32_t>(static_cast<float>(backbuffer.width) * m_settings.renderScale));
-    const uint32_t height = std::max(1u, static_cast<uint32_t>(static_cast<float>(backbuffer.height) * m_settings.renderScale));
-    const uint32_t shadowSize = shadowMapSize(m_settings.shadowQuality);
-    if (!m_targets.ensure(*m_device, width, height, shadowSize)) {
-        fail("could not create render targets: " + m_device->lastError());
+// ---------------------------------------------------------------------------
+// frame: GPU side
+// ---------------------------------------------------------------------------
+
+void CRenderSystem::recordShadows(View_t& view) {
+    const LightingFrame_t& lighting = view.lighting;
+    if (lighting.shadowViews.empty() || !lighting.shadowAtlas.valid()) {
         return;
     }
-
-    m_stats = {};
-    m_stats.drawsSubmitted = static_cast<uint32_t>(m_scene.submitted.size());
-    prepareScene(shadowSize);
-    m_stats.lights = static_cast<uint32_t>(std::min<size_t>(m_scene.lights.size(), kMaxLights));
-    m_stats.debugLines = static_cast<uint32_t>(m_scene.debugVertices.size() / 2);
-    m_stats.meshes = m_resources.meshCount();
-    m_stats.textures = m_resources.textureCount();
-    m_stats.materials = m_resources.materialCount();
-
-    const bool shadowsEnabled = shadowSize > 0;
-    const gpu::FrameUniforms_t frame = buildFrameUniforms(m_scene, backbuffer, m_targets, shadowsEnabled);
-    const FrameContext_t context{.device = *m_device,
-                                 .commands = m_device->commands(),
-                                 .shaders = m_shaders,
-                                 .resources = m_resources,
-                                 .targets = m_targets,
-                                 .backbuffer = backbuffer,
-                                 .settings = m_settings,
-                                 .scene = m_scene,
-                                 .frame = frame,
-                                 .stats = m_stats,
-                                 .shadowsEnabled = shadowsEnabled};
-    for (const auto& pass : m_passes) {
-        pass->execute(context);
+    IGraphics& graphics = *m_graphics;
+    graphics.beginRenderPass({.depth = {.texture = lighting.shadowAtlas, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
+                              .debugName = "render-shadows"});
+    ++m_stats.passes;
+    const RecordContext_t context{.graphics = m_graphics,
+                                  .items = m_items,
+                                  .bones = m_bones,
+                                  .instanceBuffer = m_instanceBuffer.buffer(),
+                                  .stats = &m_stats,
+                                  .shadow = true};
+    for (size_t s = 0; s < lighting.shadowViews.size(); ++s) {
+        const ShadowView_t& shadow = lighting.shadowViews[s];
+        if (shadow.rect.width == 0 || shadow.rect.height == 0) {
+            continue;
+        }
+        graphics.setViewport({.x = static_cast<float>(shadow.rect.x),
+                              .y = static_cast<float>(shadow.rect.y),
+                              .width = static_cast<float>(shadow.rect.width),
+                              .height = static_cast<float>(shadow.rect.height)});
+        graphics.setScissor({.x = static_cast<int32_t>(shadow.rect.x),
+                             .y = static_cast<int32_t>(shadow.rect.y),
+                             .width = shadow.rect.width,
+                             .height = shadow.rect.height});
+        const MaterialViewBlock_t block = viewBlock(shadow.viewProjection, shadow.eye, m_frame.timeSeconds, nullptr, shadow.rect.width,
+                                                    shadow.rect.height);
+        graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
+        graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
+        recordBatches(context, view.shadows[s]);
+        ++m_stats.shadowViews;
     }
+    graphics.endRenderPass();
+}
+
+void CRenderSystem::recordView(View_t& view, size_t index) {
+    IGraphics& graphics = *m_graphics;
+    if (m_lighting != nullptr) {
+        if (index != m_lastPreparedView) {
+            m_lighting->prepare(lightingView(view), view.lighting);
+            m_lastPreparedView = index;
+        }
+        recordShadows(view);
+        m_lighting->upload();
+    }
+
+    const GpuTextureHandle_t hdr = m_targets.acquire(graphics, ETargetUse::kHdr, view.hdrWidth, view.hdrHeight, kHdrFormat);
+    const GpuTextureHandle_t depth = m_targets.acquire(graphics, ETargetUse::kDepth, view.hdrWidth, view.hdrHeight, m_depthFormat);
+    if (!hdr.valid() || !depth.valid()) {
+        fail(std::string{"could not create the view's targets: "} + graphics.lastError());
+        return;
+    }
+    GpuRenderPassDesc_t pass{.colorCount = 1,
+                             .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
+                             .debugName = "render-color"};
+    pass.colors[0] = {.texture = hdr, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore, .clearColor = view.desc.clearColor};
+    graphics.beginRenderPass(pass);
+    ++m_stats.passes;
+
+    const MaterialViewBlock_t block = viewBlock(view.desc.projection * view.desc.view, view.eye, m_frame.timeSeconds,
+                                                m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
+    graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
+    graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
+
+    const RecordContext_t context{.graphics = m_graphics,
+                                  .items = m_items,
+                                  .bones = m_bones,
+                                  .instanceBuffer = m_instanceBuffer.buffer(),
+                                  .lighting = m_lighting != nullptr ? m_lighting->bindings() : std::span<const LightingBinding_t>{},
+                                  .stats = &m_stats};
+    // Queues in order; world-space text and debug lines after the transparent queue, the overlay queue last.
+    const auto overlay = std::ranges::partition_point(view.color, [](const Batch_t& batch) { return batch.queue < EMaterialQueue::kOverlay; });
+    recordBatches(context, std::span{view.color.begin(), overlay});
+    m_worldText.draw(graphics, view.viewInverse, view.desc.layerMask, m_stats);
+    m_lines.draw(graphics, m_stats);
+    recordBatches(context, std::span{overlay, view.color.end()});
+    graphics.endRenderPass();
+
+    resolveOutput(view, hdr, depth);
+}
+
+// postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
+// its target); without postfx the HDR image is blitted there as it is.
+void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth) {
+    IGraphics& graphics = *m_graphics;
+    if (m_postfx == nullptr) {
+        graphics.blitTexture({.texture = hdr}, view.rect, EGpuFilter::kLinear);
+        return;
+    }
+    PostRenderDesc_t post{.stack = view.desc.postStack,
+                          .input = hdr,
+                          .depth = depth,
+                          .time = m_frame.timeSeconds,
+                          .camera = {.position = view.eye, .nearPlane = view.nearPlane, .farPlane = view.farPlane,
+                                     .orthographic = view.orthographic}};
+    if (view.wholeTarget) {
+        post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
+        post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;
+        m_postfx->render(post);
+        return;
+    }
+    const GpuTextureHandle_t output = m_targets.acquire(graphics, ETargetUse::kOutput, view.rect.width, view.rect.height, view.targetFormat);
+    if (!output.valid()) {
+        fail(std::string{"could not create the view's output image: "} + graphics.lastError());
+        return;
+    }
+    post.output = output;
+    // The intermediate has the target's format: encode like the swapchain would, or as the view asks.
+    post.encodeSrgb = view.swapchain ? !isSrgbFormat(view.targetFormat) : view.desc.encodeSrgb;
+    m_postfx->render(post);
+    graphics.blitTexture({.texture = output}, view.rect, EGpuFilter::kNearest);
 }
 
 void CRenderSystem::endFrame() {
     if (!m_initialized) {
         return;
     }
-    if (const auto backbuffer = m_device->beginFrame()) {
-        renderFrame(*backbuffer);
-        m_device->endFrame();
+    m_stats = {};
+    m_stats.submitted = static_cast<uint32_t>(m_items.size());
+    m_stats.meshes = m_meshes.count();
+    m_stats.debugLines = m_lines.lineCount();
+    m_stats.textGlyphs = m_worldText.glyphCount();
+
+    // A frame the host began is drawn into and left open (others draw on top, the host presents).
+    const bool wantsSwapchain = std::ranges::any_of(m_viewDescs, [](const ViewDesc_t& view) { return !view.target.valid(); });
+    const std::optional<GpuFrame_t> hostFrame = m_graphics->currentFrame();
+    std::optional<GpuFrame_t> frame = hostFrame;
+    bool began = false;
+    if (!frame && wantsSwapchain) {
+        frame = m_graphics->beginFrame();
+        began = frame.has_value();
     }
-    m_scene.submitted.clear();
-    m_scene.boneMatrices.clear();
-    m_scene.lights.clear();
-    m_scene.debugVertices.clear();
+
+    resolveViews(frame);
+    if (!m_views.empty()) {
+        prepareLighting();
+        cullViews();
+        prepareMaterials(EPassKind::kColor);
+        const auto withShadows = std::ranges::find_if(m_views, [](const View_t& view) { return !view.lighting.shadowViews.empty(); });
+        if (withShadows != m_views.end()) {
+            const ShadowView_t& first = withShadows->lighting.shadowViews.front();
+            ensureShadowPasses(withShadows->lighting.shadowAtlasFormat, first.depthBiasConstant, first.depthBiasSlope);
+            prepareMaterials(EPassKind::kShadow);
+        }
+        buildViewBatches();
+
+        // One upload for the whole frame, before any render pass.
+        if (!m_instanceBuffer.upload(*m_graphics, std::as_bytes(std::span{m_instances}), "render-instances")) {
+            m_lastError = std::string{"could not create the instance buffer: "} + m_graphics->lastError();
+        }
+        m_lines.upload(*m_graphics, *m_shaders, m_lastError);
+        m_worldText.upload(*m_graphics, *m_shaders, m_text, m_lastError);
+
+        for (size_t index = 0; index < m_views.size(); ++index) {
+            recordView(m_views[index], index);
+        }
+    }
+    m_stats.views = static_cast<uint32_t>(m_views.size());
+
+    if (began) {
+        m_graphics->endFrame();
+    } else if (!hostFrame && !m_views.empty()) {
+        m_graphics->submit();  // off-screen views only
+    }
+    m_targets.endFrame(*m_graphics);
+
+    m_viewDescs.clear();
+    m_items.clear();
+    m_bones.clear();
+    m_lines.clear();
+    m_worldText.clear();
 }
 
-}  // namespace game
+}  // namespace zigzag

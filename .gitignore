@@ -25,3 +25,6 @@ out/
 .cache/
 .idea/
 *.swp
+
+# Example game: the player's own settings, written on exit
+/example-game/assets/config/client.cfg

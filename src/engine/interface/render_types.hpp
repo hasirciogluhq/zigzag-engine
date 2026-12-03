@@ -1,30 +1,48 @@
 #pragma once
 
-// Renderer001 common types. Completely independent of the backend (Metal / D3D11 / ...).
-// This header lives only in the interface/ layer: it has no dependency on engine or render internals.
+// Renderer001 types (render.dll: the 3D frame). Backend-independent; no SDL type appears here.
 //
-// Conventions (same in all backends):
-//   - Right-handed coordinate system, +Y up, yaw=0 looks toward -Z.
-//   - Projection depth 0..1 (glm::perspectiveRH_ZO). Matrices are glm column-major.
-//   - Color space: MaterialDesc_t::baseColor / emissive are entered as "artistic" sRGB; the renderer converts them to linear.
-//     Ambient/light colors (EnvironmentDesc_t, LightDesc_t) are in linear space.
-//   - Light directions are the "direction the light travels" (from the light source toward the scene).
-//   - Units: meters, seconds, radians.
+// Conventions (same in every module that draws):
+//   - Right-handed coordinate system, +Y up, yaw = 0 looks toward -Z.
+//   - Projection depth 0..1 (glm::perspectiveRH_ZO / orthoRH_ZO). Matrices are glm column-major.
+//   - Colours handed to the renderer (clear colour, debug lines, text) are linear HDR values.
+//   - Units: metres, seconds, radians.
+//
+// What a surface looks like is a material (IMaterials, MaterialId_t), what light arrives is lighting.dll's, what is
+// skipped is visibility.dll's, how the image is finished is postfx.dll's. The renderer owns geometry (meshes), the
+// views, the pass order, sorting, batching and instancing.
+
+#include "engine/interface/graphics_types.hpp"
+#include "engine/interface/i_materials.hpp"
+#include "engine/interface/i_post_fx.hpp"
+#include "engine/interface/i_text.hpp"
+#include "engine/interface/i_visibility.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <type_traits>
 
 #include <glm/mat4x4.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
-namespace game {
+namespace zigzag {
+
+class IGraphics;
+class IShaders;
+class IMaterials;
+class ILighting;
+class IPostFx;
+class IText;
+class IVars;
+class IVisibilityWorld;
 
 // ---------------------------------------------------------------------------
 // Handles: index + generation. generation == 0 is invalid (default-constructed = invalid).
-// Reusing a deleted handle is safe: the old handle does not resolve and the call is ignored.
+// A destroyed handle never resolves again: calls with it are ignored.
 // ---------------------------------------------------------------------------
 template <typename Tag>
 struct RenderHandle_t {
@@ -37,94 +55,68 @@ struct RenderHandle_t {
 };
 
 struct MeshTag_t;
-struct TextureTag_t;
-struct MaterialTag_t;
 using MeshHandle_t = RenderHandle_t<MeshTag_t>;
-using TextureHandle_t = RenderHandle_t<TextureTag_t>;
-using MaterialHandle_t = RenderHandle_t<MaterialTag_t>;
 
-inline constexpr uint32_t kMaxLights = 16;           // dynamic lights per frame (sun excluded)
-inline constexpr uint32_t kMaxDebugLines = 65536;    // upper limit of debug lines per frame
-inline constexpr uint32_t kMaxBones = 128;           // joints per draw for skinned meshes (uniform block is 8 KB)
+inline constexpr uint32_t kMaxViews = 16;              // setView() calls per frame
+inline constexpr uint32_t kMaxDebugLines = 65536;      // per frame
+inline constexpr uint32_t kMaxBones = kMaterialMaxBones;  // joints per skinned draw (vertex b2 is 8 KB)
+inline constexpr uint32_t kMaxRenderLayers = 32;       // DrawItem_t::layer is 0..31
 
 // ---------------------------------------------------------------------------
-// Backend / surface
+// Setup
 // ---------------------------------------------------------------------------
-enum class ERenderBackend : uint8_t {
-    kAuto,    // the platform's default (macOS: Metal)
-    kMetal,
-    kD3D11,   // not implemented yet; initialize() returns an error
-    kD3D12,
-    kVulkan,
-};
 
-// Native window handle kind. Describes the handle the platform module provides; the renderer does not depend on SDL.
-enum class ENativeWindowKind : uint8_t {
-    kSdlWindow,      // SDL_Window*
-    kWin32Hwnd,      // HWND
-    kCocoaNsWindow,  // NSWindow*
-};
-
-struct RenderSurface_t {
-    ENativeWindowKind kind = ENativeWindowKind::kSdlWindow;
-    void* handle = nullptr;
-};
-
-enum class EShadowQuality : uint8_t {
-    kOff,
-    kLow,     // 1024
-    kMedium,  // 2048
-    kHigh,    // 4096
-};
-
-struct RenderSettings_t {
-    bool vsync = true;
-    EShadowQuality shadowQuality = EShadowQuality::kHigh;
-    float shadowExtent = 45.0f;  // half-width of the area the sun shadow covers around the camera (meters)
-    float renderScale = 1.0f;    // internal resolution multiplier (0.25..2). The post pass scales to the screen.
-};
-
-// Recording into the backend's command buffer from outside (like the Dear ImGui backend). It is the last step drawn into the swapchain in the frame.
-// Called twice: first outside a render pass (nativeRenderPass == nullptr; uploading data to the GPU), then inside the pass.
-// SDL_GPU backend: nativeCommandBuffer = SDL_GPUCommandBuffer*, nativeRenderPass = SDL_GPURenderPass*.
-using RenderOverlayFn = void (*)(void* user, void* nativeCommandBuffer, void* nativeRenderPass);
-
+// Every pointer is the host's, initialized before the renderer and alive until it is shut down.
 struct RendererDesc_t {
-    RenderSurface_t surface;
-    ERenderBackend backend = ERenderBackend::kAuto;
-    RenderSettings_t settings;
-    bool debugLayer = false;  // backend validation layer (slow)
+    IGraphics* graphics = nullptr;    // required
+    IShaders* shaders = nullptr;      // required: the renderer's own shaders (debug lines, world-space text)
+    IMaterials* materials = nullptr;  // required: every draw's look
+    // What lit materials read (lighting.hlsli) and the shadow views. nullptr: no shadows and no light bindings;
+    // then draw only materials that do not include lighting.hlsli (unlit and the like).
+    ILighting* lighting = nullptr;
+    IVisibilityWorld* visibility = nullptr;  // nullptr: nothing is culled
+    IPostFx* postfx = nullptr;               // nullptr: the HDR image is blitted into the output unfinished
+    IText* text = nullptr;                   // nullptr: submitText() draws nothing
+    // render_scale (float 0.25..2, 1: HDR target size per view pixel), render_instancing (bool, on).
+    // nullptr: the defaults.
+    IVars* vars = nullptr;
 };
 
 struct RenderCaps_t {
-    ERenderBackend backend = ERenderBackend::kAuto;
     const char* backendName = "";
-    const char* shaderLanguage = "";
     uint32_t maxTextureSize = 0;
-    uint32_t maxLights = kMaxLights;
+    uint32_t maxViews = kMaxViews;
     bool depthZeroToOne = true;
 };
 
+// The last endFrame(), summed over its views (except meshes: alive now).
 struct RenderStats_t {
-    uint32_t drawsSubmitted = 0;
-    uint32_t drawsCulled = 0;
-    uint32_t drawCalls = 0;
+    uint32_t views = 0;
+    uint32_t submitted = 0;        // draw items submitted
+    uint32_t visible = 0;          // item x camera view pairs that reached a colour pass
+    uint32_t culled = 0;           // item x camera view pairs dropped by visibility.dll
+    uint32_t batches = 0;          // colour-pass draws of items (an instanced draw is one batch)
+    uint32_t instances = 0;        // items drawn inside instanced batches (colour passes)
+    uint32_t fallbacks = 0;        // colour-pass items drawn with a fallback or error material
+    uint32_t notDrawn = 0;         // colour-pass items without a pipeline (stale material, skipped, not ready)
+    uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, colour, text, lines)
+    uint32_t triangles = 0;        // of the colour and shadow passes
+    uint32_t shadowViews = 0;
     uint32_t shadowDrawCalls = 0;
-    uint32_t triangles = 0;
-    uint32_t lights = 0;
     uint32_t debugLines = 0;
-    uint32_t passes = 0;
+    uint32_t textGlyphs = 0;
+    uint32_t passes = 0;           // render passes the renderer began (postfx's not counted)
     uint32_t meshes = 0;
-    uint32_t textures = 0;
-    uint32_t materials = 0;
 };
 
 // ---------------------------------------------------------------------------
 // Mesh
 // ---------------------------------------------------------------------------
+
+// Vertex inputs as the material slot convention lists them (i_materials.hpp).
 enum class EVertexLayout : uint8_t {
-    kPosNormalUv,      // float3 position, float3 normal, float2 uv = 32 bytes. Position is at offset 0 in every layout.
-    kPosNormalUvSkin,  // kPosNormalUv + ubyte4 joints (raw indices) + float4 weights = 52 bytes (anim::SkinnedVertex_t). Requires DrawItem_t::bones.
+    kPosNormalUv,      // loc 0 float3 position, 1 float3 normal, 2 float2 uv = 32 bytes (Vertex_t)
+    kPosNormalUvSkin,  // + loc 3 ubyte4 joints (raw indices), 4 float4 weights = 52 bytes (anim::SkinnedVertex_t)
 };
 
 enum class EIndexType : uint8_t {
@@ -144,7 +136,7 @@ enum class EIndexType : uint8_t {
     return type == EIndexType::kUint16 ? 2u : 4u;
 }
 
-// After the call returns the renderer copies the data to the GPU; the spans are not kept after the call.
+// The data is copied to the GPU in createMesh(); the spans are not kept.
 struct MeshDesc_t {
     const char* debugName = "";
     EVertexLayout layout = EVertexLayout::kPosNormalUv;
@@ -153,7 +145,7 @@ struct MeshDesc_t {
     std::span<const std::byte> indexData;
 };
 
-// Builds a MeshDesc_t from typed vertex/index arrays. E.g.: makeMeshDesc<Vertex_t, uint32_t>("box", v, i)
+// Builds a MeshDesc_t from typed vertex / index arrays. E.g.: makeMeshDesc<Vertex_t, uint32_t>("box", v, i)
 template <typename Vertex, typename Index>
 [[nodiscard]] MeshDesc_t makeMeshDesc(const char* name, std::span<const Vertex> vertices, std::span<const Index> indices,
                                       EVertexLayout layout = EVertexLayout::kPosNormalUv) {
@@ -169,117 +161,65 @@ template <typename Vertex, typename Index>
 }
 
 // ---------------------------------------------------------------------------
-// Texture
-// ---------------------------------------------------------------------------
-enum class ETextureFormat : uint8_t {
-    kR8Unorm,
-    kRgba8Unorm,      // linear data (normal map, mask...)
-    kRgba8UnormSrgb,  // color (albedo)
-    kRgba16Float,
-};
-
-struct TextureDesc_t {
-    const char* debugName = "";
-    uint32_t width = 0;
-    uint32_t height = 0;
-    ETextureFormat format = ETextureFormat::kRgba8UnormSrgb;
-    bool generateMips = true;
-    std::span<const std::byte> pixels;  // mip 0, rows tightly packed (width * pixel size)
-};
-
-// ---------------------------------------------------------------------------
-// Material
-// ---------------------------------------------------------------------------
-enum class EShadingModel : uint8_t {
-    kLit,      // Blinn-Phong + sun shadow + dynamic lights + fog
-    kRimLit,   // kLit + body gradient and fresnel rim light (for characters)
-    kUnlit,    // only color + emissive (fog applied)
-};
-
-enum class EBlendMode : uint8_t {
-    kOpaque,
-    kAlphaBlend,  // does not write depth, sorted back to front, does not cast shadows
-};
-
-struct MaterialDesc_t {
-    const char* debugName = "";
-    EShadingModel shading = EShadingModel::kLit;
-    EBlendMode blend = EBlendMode::kOpaque;
-    glm::vec4 baseColor{1.0f};       // sRGB, a = opacity (kAlphaBlend)
-    TextureHandle_t baseColorTexture;  // if invalid: white
-    glm::vec3 emissive{0.0f};        // linear, may be HDR
-    float specularPower = 48.0f;
-    float specularAmount = 0.18f;
-    float rimAmount = 0.8f;          // only kRimLit
-    float gridStrength = 0.0f;       // 0..1: checkered pattern on the world XZ plane (for the ground)
-    bool doubleSided = true;
-    bool castShadow = true;
-};
-
-// ---------------------------------------------------------------------------
-// Frame / scene
+// Frame
 // ---------------------------------------------------------------------------
 struct FrameDesc_t {
     float timeSeconds = 0.0f;
     float deltaSeconds = 0.0f;
 };
 
+// One camera of the frame. Near and far planes are read from the projection.
 struct ViewDesc_t {
     glm::mat4 view{1.0f};
-    glm::mat4 projection{1.0f};  // perspectiveRH_ZO
+    glm::mat4 projection{1.0f};  // perspectiveRH_ZO or orthoRH_ZO
+    // Invalid: this frame's swapchain image. A texture: a colour target (EGpuTextureUsage::kColorTarget) of the
+    // host's (render-to-texture); the renderer never destroys it.
+    GpuTextureHandle_t target;
+    // Pixels of the target the view covers (split screen); width or height 0: the whole target. Only this
+    // rectangle is written.
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    PostStackId_t postStack;              // IPostFx stack; invalid: the image is copied unfinished
+    uint32_t layerMask = ~0u;             // draws whose layer bit is set here (DrawItem_t::layer)
+    glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};  // linear HDR, where nothing is drawn
+    bool encodeSrgb = false;              // texture targets: write sRGB-encoded values into a non-sRGB format
 };
 
-// Linear colors. sunDirection: the direction the sunlight travels (does not need to be normalized).
-struct EnvironmentDesc_t {
-    glm::vec3 sunDirection{-0.5f, -0.7f, -0.35f};
-    glm::vec3 sunColor{1.0f, 0.93f, 0.8f};
-    float sunIntensity = 3.2f;
-    glm::vec3 skyColor{0.12f, 0.30f, 0.75f};      // zenith + ambient upper hemisphere
-    glm::vec3 horizonColor{0.60f, 0.72f, 0.88f};  // horizon + fog color
-    glm::vec3 groundColor{0.10f, 0.09f, 0.08f};   // ambient lower hemisphere
-    float fogDensity = 0.010f;
-    float ambientIntensity = 1.0f;
-};
-
-enum class ETonemapper : uint8_t {
-    kAces,
-    kReinhard,
-    kLinear,
-};
-
-struct PostProcessDesc_t {
-    float exposure = 1.0f;
-    ETonemapper tonemapper = ETonemapper::kAces;
-    float bloomStrength = 0.35f;  // 0 = bloom off
-    float bloomThreshold = 1.0f;
-    float vignette = 0.4f;        // 0 = off
-};
-
-enum class ELightType : uint8_t {
-    kDirectional,  // extra shadowless directional light (the sun is in EnvironmentDesc_t)
-    kPoint,
-    kSpot,
-};
-
-struct LightDesc_t {
-    ELightType type = ELightType::kPoint;
-    glm::vec3 position{0.0f};
-    glm::vec3 direction{0.0f, -1.0f, 0.0f};  // direction the light travels (kDirectional, kSpot)
-    glm::vec3 color{1.0f};                   // linear
-    float intensity = 1.0f;
-    float range = 10.0f;                     // kPoint/kSpot: radius of influence (meters)
-    float innerConeRadians = 0.35f;          // kSpot
-    float outerConeRadians = 0.60f;          // kSpot
-};
-
+// One object to draw. submit() copies it (bones included); nothing is kept from the caller after the call.
 struct DrawItem_t {
-    MeshHandle_t mesh;
-    MaterialHandle_t material;  // if invalid: defaultMaterial()
+    MeshHandle_t mesh;     // invalid or stale: not drawn (unless fullscreen)
+    MaterialId_t material;  // IMaterials instance; stale or invalid: not drawn
     glm::mat4 transform{1.0f};
-    bool castShadow = true;
-    // Skin matrices for a kPosNormalUvSkin mesh (anim::evaluate output), at most kMaxBones. submit() copies them;
-    // they are not kept after the call. If empty on a skinned mesh, it is drawn in bind pose (identity matrices).
+    // Skin matrices for a kPosNormalUvSkin mesh (node world * inverse bind), at most kMaxBones. Empty on a skinned
+    // mesh: the bind pose (identity matrices).
     std::span<const glm::mat4> bones;
+    // The object's handle in the IVisibilityWorld given to initialize(). 0: never culled.
+    VisibilityHandle_t visibility = 0;
+    uint8_t layer = 0;       // 0..31; a view draws it when (layerMask >> layer) & 1
+    bool castShadow = true;  // also needs a material that casts shadows
+    // A full-screen triangle without a mesh (draw(3, 1, 0)), for materials like the built-in sky. Never culled,
+    // never in shadow passes.
+    bool fullscreen = false;
 };
 
-}  // namespace game
+// World-space text through IText. Laid out in submitText(); drawn in every view that shows its layer (depth-tested,
+// not depth-written, alpha-blended after the transparent queue).
+struct WorldText_t {
+    FamilyId_t family = kNoFamily;  // IText family
+    std::string_view utf8;          // read inside the call
+    // The text plane: +X right, +Y up, the text faces +Z. Billboard: only the translation (and the scale of the
+    // first column) are used, the text faces the camera of each view.
+    glm::mat4 transform{1.0f};
+    float height = 0.25f;     // world units of one em
+    float pixelSize = 32.0f;  // the size the glyphs are rasterized at (kBitmap fonts; kSdf fonts scale)
+    float maxWidth = 0.0f;    // world units; > 0: wrapped at this width
+    ETextAlignment align = ETextAlignment::kLeft;  // of the lines inside the text block
+    glm::vec2 pivot{0.5f, 0.5f};  // the point of the text block at the origin: (0, 0) top-left, (1, 1) bottom-right
+    glm::vec4 color{1.0f};        // linear HDR, alpha multiplies coverage
+    uint8_t layer = 0;
+    bool billboard = false;
+};
+
+}  // namespace zigzag

@@ -1,10 +1,10 @@
 #include "engine/network/network_factory.hpp"
 #include "engine/interface/create_interface.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CNetworkFactory, INetworkFactory, kNetworkFactoryInterface)
+ZIGZAG_EXPOSE_INTERFACE(CNetworkFactory, INetworkFactory, kNetworkFactoryInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

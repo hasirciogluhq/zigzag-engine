@@ -8,10 +8,10 @@
 #include <string>
 #include <string_view>
 
-namespace game {
+namespace zigzag {
 
-// log.dll interface (spdlog, async). Each module uses only this header and the GAME_LOG_* macros.
-// Auto-binding: GAME_EXPORT_MODULE() exports BindLog to every module; CModule::load binds the sink.
+// log.dll interface (spdlog, async). Each module uses only this header and the ZIGZAG_LOG_* macros.
+// Auto-binding: ZIGZAG_EXPORT_MODULE() exports BindLog to every module; CModule::load binds the sink.
 enum class ELogLevel : uint8_t { kTrace, kDebug, kInfo, kWarn, kError, kFatal, kOff };
 
 #ifdef NDEBUG
@@ -75,20 +75,20 @@ inline void write(ELogLevel level, std::string_view category, std::string_view m
 }
 
 }  // namespace logging
-}  // namespace game
+}  // namespace zigzag
 
-// Usage: GAME_LOG_INFO("net", "port {} opened", port);
+// Usage: ZIGZAG_LOG_INFO("net", "port {} opened", port);
 // If the level is disabled, std::format never runs.
-#define GAME_LOG(level, category, ...)                                                                   \
+#define ZIGZAG_LOG(level, category, ...)                                                                   \
     do {                                                                                                  \
-        if (::game::logging::enabled(level, category)) {                                                  \
-            ::game::logging::write(level, category, std::format(__VA_ARGS__), std::source_location::current()); \
+        if (::zigzag::logging::enabled(level, category)) {                                                  \
+            ::zigzag::logging::write(level, category, std::format(__VA_ARGS__), std::source_location::current()); \
         }                                                                                                 \
     } while (false)
 
-#define GAME_LOG_TRACE(category, ...) GAME_LOG(::game::ELogLevel::kTrace, category, __VA_ARGS__)
-#define GAME_LOG_DEBUG(category, ...) GAME_LOG(::game::ELogLevel::kDebug, category, __VA_ARGS__)
-#define GAME_LOG_INFO(category, ...) GAME_LOG(::game::ELogLevel::kInfo, category, __VA_ARGS__)
-#define GAME_LOG_WARN(category, ...) GAME_LOG(::game::ELogLevel::kWarn, category, __VA_ARGS__)
-#define GAME_LOG_ERROR(category, ...) GAME_LOG(::game::ELogLevel::kError, category, __VA_ARGS__)
-#define GAME_LOG_FATAL(category, ...) GAME_LOG(::game::ELogLevel::kFatal, category, __VA_ARGS__)
+#define ZIGZAG_LOG_TRACE(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kTrace, category, __VA_ARGS__)
+#define ZIGZAG_LOG_DEBUG(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kDebug, category, __VA_ARGS__)
+#define ZIGZAG_LOG_INFO(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kInfo, category, __VA_ARGS__)
+#define ZIGZAG_LOG_WARN(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kWarn, category, __VA_ARGS__)
+#define ZIGZAG_LOG_ERROR(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kError, category, __VA_ARGS__)
+#define ZIGZAG_LOG_FATAL(category, ...) ZIGZAG_LOG(::zigzag::ELogLevel::kFatal, category, __VA_ARGS__)

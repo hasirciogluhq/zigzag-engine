@@ -1,10 +1,11 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/particles/particle_system.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CParticleSystem, IParticles, kParticlesInterface)
+ZIGZAG_EXPOSE_INTERFACE(CParticleSystem, IParticles, kParticlesInterface)
+ZIGZAG_EXPOSE_INTERFACE(CParticleSystem2D, IParticles2D, kParticles2DInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

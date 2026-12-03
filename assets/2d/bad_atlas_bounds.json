@@ -1,0 +1,9 @@
+{ "frames": {
+   "outside.png": {
+    "frame": { "x": 56, "y": 0, "w": 16, "h": 16 },
+    "sourceSize": { "w": 16, "h": 16 },
+    "duration": 100
+   }
+ },
+ "meta": { "app": "https://www.aseprite.org/", "image": "atlas.png", "size": { "w": 64, "h": 32 } }
+}

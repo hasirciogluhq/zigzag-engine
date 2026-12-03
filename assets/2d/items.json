@@ -1,0 +1,29 @@
+{"frames": {
+
+"coin.png":
+{
+	"frame": {"x":32,"y":16,"w":16,"h":16},
+	"rotated": false,
+	"trimmed": false,
+	"spriteSourceSize": {"x":0,"y":0,"w":16,"h":16},
+	"sourceSize": {"w":16,"h":16},
+	"pivot": {"x":0.5,"y":1}
+},
+"gem.png":
+{
+	"frame": {"x":48,"y":16,"w":10,"h":14},
+	"rotated": true,
+	"trimmed": true,
+	"spriteSourceSize": {"x":3,"y":1,"w":10,"h":14},
+	"sourceSize": {"w":16,"h":16},
+	"pivot": {"x":0.25,"y":0.75}
+}},
+"meta": {
+	"app": "https://www.codeandweb.com/texturepacker",
+	"version": "1.1",
+	"image": "./atlas.png",
+	"format": "RGBA8888",
+	"size": {"w":64,"h":32},
+	"scale": "1"
+}
+}

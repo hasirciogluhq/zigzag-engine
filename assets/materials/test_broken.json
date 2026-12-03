@@ -1,0 +1,9 @@
+{
+    "name": "test_broken",
+    "base": "unlit",
+    "passes": {
+        "color": { "shader": "test_broken_material" },
+        "depth": null,
+        "shadow": null
+    }
+}

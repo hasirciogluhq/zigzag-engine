@@ -4,7 +4,7 @@
 
 #include <glm/vec3.hpp>
 
-namespace game {
+namespace zigzag {
 
 // physics.dll interface (Jolt). Static world + character capsules + ray test.
 // CharacterHandle_t 0 is invalid.
@@ -56,4 +56,4 @@ public:
 
 inline constexpr char kPhysicsFactoryInterface[] = "PhysicsFactory001";
 
-}  // namespace game
+}  // namespace zigzag

@@ -1,11 +1,11 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/render/render_system.hpp"
 
-namespace game {
+namespace zigzag {
 
 // Renderer001 is the single renderer interface.
-GAME_EXPOSE_INTERFACE(CRenderSystem, IRenderer, kRendererInterface)
+ZIGZAG_EXPOSE_INTERFACE(CRenderSystem, IRenderer, kRendererInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

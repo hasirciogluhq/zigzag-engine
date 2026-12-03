@@ -1,0 +1,106 @@
+# Post effects (`postfx.dll`, `PostFx001`)
+
+The image after the scene: an ordered stack of effects per camera, from an HDR colour input (plus optional depth) into an output (a texture or this frame's swapchain image). Used by the 3D renderer and the 2D renderer alike. Interface: `src/engine/interface/i_post_fx.hpp`. Implementation: `src/engine/postfx/` (`post_fx.cpp` stacks, effects, volumes; `post_render.cpp` shaders, pipelines, targets, passes). Shaders: `assets/shaders/postfx_*.hlsl` + `postfx_common.hlsli`.
+
+It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile (decision 5 in [plan.md](plan.md)). **`render.dll` does not use it yet**: the old bloom / tonemap / vignette still live in its post pass until the renderer is rewritten on top of this module (phase 3e).
+
+## How to use it
+
+```cpp
+auto* postfx = module.getInterface<zigzag::IPostFx>(zigzag::kPostFxInterface);
+postfx->initialize({.graphics = graphics, .shaders = shaders, .vars = vars});
+
+zigzag::PostStackId_t stack = postfx->createStack();              // one per camera; every effect in it, all off
+postfx->setEnabled(stack, zigzag::kPostBloom, true);
+postfx->setEnabled(stack, zigzag::kPostExposure, true);
+postfx->setEnabled(stack, zigzag::kPostTonemap, true);
+postfx->setEnabled(stack, zigzag::kPostVignette, true);          // = the old renderer's look
+postfx->setInt(stack, zigzag::kPostTonemap, "mode", 0);            // ACES
+
+// every frame, after shaders->pump():
+postfx->pump();
+postfx->render({.stack = stack, .input = hdrColor, .depth = sceneDepth,
+                .output = {},                                     // invalid: this frame's swapchain image
+                .time = seconds, .camera = {.position = eye, .nearPlane = 0.1f, .farPlane = 500.0f}});
+```
+
+`render` records full-screen passes through `IGraphics` (outside any render pass) and returns. The output's size is the target size; the input may be any size (it is scaled, e.g. a lower internal resolution). Values are linear. The swapchain image is written sRGB-encoded when its format does not encode by itself (an 8-bit unorm swapchain), as the old renderer did; a texture output gets encoded values only with `encodeSrgb = true`.
+
+With no effect enabled (or a stale stack, `postfx_enable 0`, or shaders not ready yet) the input is **copied**: `copyTexture` when size and format match (exact), otherwise `blitTexture`, or the copy shader when the output needs encoding.
+
+## Stacks, effects, parameters
+
+A stack is an ordered list of every effect (built-in and custom), each with an enabled flag and typed parameters. `setFloat / setInt / setVec / setColor / setTexture(stack, effect, name, value)` refuse a wrong type (`setColor` only on colour parameters, `setVec` only on vec4 ones). `setOrder(stack, names)` moves the listed effects to the front in that order; `order(stack)` gives the run order. Every call with a stale id, an unknown name or a wrong type does nothing and returns false.
+
+Built-ins, in their default order:
+
+| Effect | Parameters (default) | What it does |
+| --- | --- | --- |
+| `dof` | `focusDistance` (10), `focusRange` (5), `maxRadius` px (8) | Depth of field from depth (needs depth; skipped without): CoC from linear depth → half-size image → disc blur (gather, a far sample cannot spread over a nearer sharp pixel) → blend by CoC |
+| `bloom` | `threshold` (1), `intensity` (0.35), `radius` (1) | Bright part (brightest channel above the threshold) → half-size 13-tap downsample chain → tent upsample, each level added onto the next → added to the image. Same meaning of threshold and strength as the old renderer (`intensity` = its `bloomStrength`) |
+| `exposure` | `exposure` (1) | Multiplies the colour (manual) |
+| `tonemap` | `mode` int (0) | 0 ACES (fitted, as before), 1 Reinhard, 2 Khronos PBR Neutral, 3 clamp (the old `kLinear`) |
+| `grading` | `lift`, `gamma`, `gain` colours (0 / 1 / 1), `saturation` (1), `contrast` (1, around middle grey), `lutContribution` (1), texture `lut` | Lift / gamma / gain, contrast, saturation, then an optional LUT: a strip N·N wide and N high (N slices of blue, red along x, green along y). No LUT set: skipped |
+| `outline` | `color` (black; alpha = strength), `thickness` px (1), `depthThreshold` (0.1, relative), `colorThreshold` (0.2) | Lines where linear depth jumps; without depth, where luminance jumps (2D) |
+| `fxaa` | `subpixel` (0.75), `edgeThreshold` (0.125), `edgeThresholdMin` (0.0312) | FXAA 3.11-style: edge direction, search along the edge (4 / 8 / 12 steps by quality), blend across it, sub-pixel smoothing |
+| `pixelate` | `cellSize` px (4) | Each cell shows the source pixel at its centre |
+| `palette` | `count` int (4), `color0` … `color15` | Every pixel becomes the nearest palette colour (default: four greens) |
+| `chromatic` | `amount` px (4) | Red and blue sampled shifted outward / inward, 0 in the centre, `amount` pixels at the corners |
+| `crt` | `curvature` (0.1), `scanlines` (0.3), `scanlineSize` px (3) | Barrel curvature (black outside the screen) and scanlines |
+| `vignette` | `intensity` (0.4), `inner` (0.3), `outer` (0.85), `color` (black) | Fades towards `color` between `inner` and `outer` distance from the centre (in uv), as the old renderer |
+| `grain` | `intensity` (0.05), `size` px (1.5) | Noise from the pixel and `floor(time · 24)`: the same `time` gives the same grain |
+
+The old renderer's single post pass corresponds to the stack bloom → exposure → tonemap → vignette (the default order), at the cost of a few more passes (one per effect plus the bloom chain).
+
+## Custom effects
+
+```cpp
+postfx->registerEffect({.name = "underwater", .shader = "underwater", .entry = "fragment_main",
+                        .parameters = {{.name = "tint", .type = zigzag::EPostParamType::kColor, .defaultValue = glm::vec4{0, 0.3f, 0.5f, 1}},
+                                       {.name = "caustics", .type = zigzag::EPostParamType::kTexture, .defaultValue = zigzag::GpuTextureHandle_t{}}},
+                        .requiresDepth = false,
+                        .place = zigzag::EPostPlace::kBefore, .relativeTo = zigzag::kPostTonemap});
+```
+
+The game writes `shaders/underwater.hlsl`: it includes `postfx_common.hlsli` and returns `postOutput(colour)` from the entry. Bindings (all the shader's own, nothing else to set up):
+
+| Binding | What |
+| --- | --- |
+| `t0` / `sampleInput(uv)` | The colour so far (linear filtering, clamp) |
+| `t1` / `sampleDepth(uv)`, `linearDepth(d)`, `hasDepth()` | Depth (white = far when the frame has none) |
+| `t2` … `t5` (`postTexture0..3`) | Texture parameters in declaration order (white 1×1 when not set) |
+| `b0` `PostFrame_t` | `postSize` (target w, h, 1/w, 1/h), `postSource` (t0's), `postTime` (time, quality, has depth, encode), `postCamera` (near, far, orthographic) |
+| `b1` `postParams[n]` | Non-texture parameters in declaration order, one float4 each (float / int in `.x`) |
+
+A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU. Limits: `kPostMaxParams` (31) non-texture and `kPostMaxTextures` (4) texture parameters. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
+
+## Volumes
+
+```cpp
+zigzag::PostVolumeId_t cave = postfx->createVolume(stack, {.shape = zigzag::EPostVolumeShape::kBox,
+                                                           .center = {10, 0, 0}, .halfExtents = {5, 3, 5},
+                                                           .blendDistance = 2.0f, .priority = 1});
+postfx->overrideValue(cave, zigzag::kPostExposure, "exposure", 2.5f);
+postfx->overrideEnabled(cave, zigzag::kPostVignette, true);
+```
+
+Global, axis-aligned box and sphere volumes belong to one stack (destroyed with it). The weight at the camera position is 1 inside, falls linearly to 0 over `blendDistance` outside, times the volume's `weight`. `resolve(stack, position)` (render() calls it with `camera.position`) starts from the stack's settings and applies the volumes from low to high priority (equal: creation order): floats and vectors are interpolated by the weight, ints / textures / enabled flags switch when the weight reaches 0.5. `enabled(stack, effect)` and `value(stack, effect, name)` read the result of the last resolve. The engine blends; which values a place gets is the game's decision.
+
+## Targets, variables, numbers
+
+- Intermediate targets are RGBA16F at the output size (bloom levels and the depth-of-field images at half sizes and below), pooled, and freed after 8 `render` calls without use, so they follow a resize. The last effect writes straight into the output.
+- Variables (on the `IVars` given to `initialize`): `postfx_enable` (bool, on), `postfx_quality` (0..2, 1: bloom levels 3 / 5 / 7, FXAA search steps 4 / 8 / 12, depth-of-field taps 8 / 16 / 24), and `postfx_<effect>` for every built-in (bool, on: off skips the effect in every stack).
+- `stats()`: passes, effects that ran, pixels shaded and whether it copied, for the last `render`; targets and their bytes alive now.
+- Without `graphics` the module still keeps stacks and volumes and resolves them (tools, tests); `render` does nothing.
+
+## Not done
+
+- **Auto exposure**: needs an average-luminance reduction and adaptation over time (state kept per stack between frames). Exposure is manual only.
+- **SSAO**: post-multiplying the finished image darkens direct light too; done properly it is an input to the ambient term of lighting / materials, and it needs normals the renderer does not write. Left out instead of a half effect.
+- **Motion blur** and **TAA**: need a velocity buffer (and for TAA the previous frame and a jittered projection); the renderer provides none.
+- **Custom effect inputs normals / velocity**: same reason; only colour and depth exist.
+- Volumes are axis-aligned (no rotated boxes) and per stack (a second camera adds its own).
+
+## Tests
+
+`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy.

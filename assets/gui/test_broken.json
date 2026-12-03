@@ -1,0 +1,7 @@
+{
+    "root": {
+        "type": "panel",
+        "name": "broken",
+        "children": [{"type": "label", "colour": "#ffffff"}]
+    }
+}

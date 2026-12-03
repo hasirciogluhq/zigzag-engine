@@ -1,0 +1,27 @@
+{
+    // Screen used by gui_test.cpp (GuiFiles.*).
+    "styles": ["gui/test_theme.style.json"],
+    "root": {
+        "type": "panel",
+        "name": "menu",
+        "classes": ["menu"],
+        "children": [
+            {"type": "label", "name": "title", "text": "#menu.title"},
+            {"type": "label", "name": "player", "bind": {"text": {"model": "player", "key": "name", "format": "Player: {}"}}},
+            {"type": "button", "name": "play", "classes": "menuButton", "text": "Play", "neighbors": {"down": "volume"}},
+            {"type": "slider", "name": "volume", "range": [0, 1, 0.1], "bind": {"value": "settings.volume"}},
+            {"type": "toggle", "name": "mute", "bind": {"checked": "settings.mute"}},
+            {"type": "dropdown", "name": "quality", "items": ["#q.low", "#q.high"], "selected": 1},
+            {
+                "type": "list",
+                "name": "scores",
+                "style": {"height": 100},
+                "rowHeight": 20,
+                "bind": {"rows": "scores"},
+                "row": {"children": [{"type": "label", "name": "scoreName", "bind": {"text": "scores.name"}}]}
+            },
+            {"type": "panel", "name": "item", "style": {"height": 20}, "drag": {"type": "item", "payload": 7}},
+            {"type": "panel", "name": "slot", "style": {"height": 20}, "accept": ["item"]}
+        ]
+    }
+}

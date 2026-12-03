@@ -1,10 +1,10 @@
 #include "engine/assets/asset_system.hpp"
 #include "engine/interface/create_interface.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CAssetSystem, IAssets, kAssetsInterface)
+ZIGZAG_EXPOSE_INTERFACE(CAssetSystem, IAssets, kAssetsInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

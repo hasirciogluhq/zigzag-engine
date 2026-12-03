@@ -1,0 +1,633 @@
+#include "engine/core/anim/skinned_model.hpp"
+#include "engine/core/primitives.hpp"
+#include "engine/interface/i_files.hpp"
+#include "engine/interface/i_graphics.hpp"
+#include "engine/interface/i_lighting.hpp"
+#include "engine/interface/i_materials.hpp"
+#include "engine/interface/i_platform.hpp"
+#include "engine/interface/i_post_fx.hpp"
+#include "engine/interface/i_renderer.hpp"
+#include "engine/interface/i_shader_compiler.hpp"
+#include "engine/interface/i_shaders.hpp"
+#include "engine/interface/i_text.hpp"
+#include "engine/interface/i_threads.hpp"
+#include "engine/interface/i_vars.hpp"
+#include "engine/interface/i_visibility.hpp"
+#include "tests/e2e/modules.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+namespace {
+
+using namespace zigzag;
+
+constexpr uint32_t kSize = 64;  // off-screen targets: kSize x kSize RGBA8, read back with IGraphics::readTexture
+
+EShaderTarget shaderTarget(EGpuShaderFormat format) {
+    switch (format) {
+        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
+        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
+        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
+    }
+    return EShaderTarget::kSpirv;
+}
+
+struct Pixel_t {
+    int r = 0;
+    int g = 0;
+    int b = 0;
+    int a = 0;
+};
+
+// The renderer with everything it is built on, wired the way a host wires it: platform window -> graphics ->
+// shadercompiler + shaders -> lighting -> materials (with lighting's defines), postfx, visibility, text -> renderer.
+// Without a display (CI, ssh) the window cannot be created and every test is skipped, not failed.
+// Pixels are checked off-screen: views into an RGBA8 texture, read back. The modules are process-wide, so the suite
+// sets them up once.
+class Window : public testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        platform = e2e::interfaceOf<IPlatform>("platform", kPlatformInterface);
+        graphics = e2e::interfaceOf<IGraphics>("graphics", kGraphicsInterface);
+        compiler = e2e::interfaceOf<IShaderCompiler>("shadercompiler", kShaderCompilerInterface);
+        shaders = e2e::interfaceOf<IShaders>("shaders", kShadersInterface);
+        materials = e2e::interfaceOf<IMaterials>("materials", kMaterialsInterface);
+        lighting = e2e::interfaceOf<ILighting>("lighting", kLightingInterface);
+        postfx = e2e::interfaceOf<IPostFx>("postfx", kPostFxInterface);
+        visibilityFactory = e2e::interfaceOf<IVisibilityFactory>("visibility", kVisibilityFactoryInterface);
+        text = e2e::interfaceOf<IText>("text", kTextInterface);
+        renderer = e2e::interfaceOf<IRenderer>("render", kRendererInterface);
+        auto* varsFactory = e2e::interfaceOf<IVarsFactory>("vars", kVarsFactoryInterface);
+        if (platform == nullptr || graphics == nullptr || compiler == nullptr || shaders == nullptr || materials == nullptr ||
+            lighting == nullptr || postfx == nullptr || visibilityFactory == nullptr || text == nullptr || renderer == nullptr ||
+            varsFactory == nullptr) {
+            setupError = "a module or interface is missing";
+            return;
+        }
+        if (!platform->createWindow({.title = "zigzag e2e", .width = 320, .height = 240})) {
+            skipReason = "no display: window could not be created";
+            return;
+        }
+        hasWindow = true;
+        if (!graphics->initialize({.window = platform->nativeWindow()})) {
+            setupError = std::string{"graphics: "} + graphics->lastError();
+            return;
+        }
+        vars = varsFactory->createVars();
+        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTarget(graphics->capabilities().shaderFormat)}});
+        if (!lighting->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) {
+            setupError = std::string{"lighting: "} + lighting->lastError();
+            return;
+        }
+        Environment_t environment = lighting->environment();
+        environment.fog.density = 0.0f;  // colours below are checked unfogged
+        environment.ambient.intensity = 0.2f;
+        lighting->setEnvironment(environment);
+        if (!materials->initialize({.graphics = graphics, .shaders = shaders, .vars = vars, .defines = lighting->shaderDefines()})) {
+            setupError = std::string{"materials: "} + materials->lastError();
+            return;
+        }
+        if (!postfx->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) {
+            setupError = std::string{"postfx: "} + postfx->lastError();
+            return;
+        }
+        world = visibilityFactory->createWorld();
+        text->bindVars(vars);
+        font = text->createFamily(std::array{text->loadFontFile("fonts/DejaVuSans.ttf")});
+        if (!renderer->initialize(rendererDesc())) {
+            setupError = std::string{"render: "} + renderer->lastError();
+            return;
+        }
+
+        MaterialTemplateDesc_t blend = materials->templateInfo(materials->findTemplate("unlit")).desc;
+        blend.name = "window_test_blend";
+        blend.state.blend = EGpuBlend::kAlpha;
+        blend.state.depthWrite = false;
+        blend.state.queue = EMaterialQueue::kTransparent;
+        blend.state.castShadow = false;
+        blendTemplate = materials->createTemplate(blend);
+    }
+
+    static void TearDownTestSuite() {
+        if (!hasWindow) {
+            return;
+        }
+        renderer->shutdown();  // before the modules it draws with
+        if (world != nullptr) {
+            visibilityFactory->destroyWorld(world);
+            world = nullptr;
+        }
+        postfx->shutdown();
+        materials->shutdown();
+        lighting->shutdown();
+        graphics->shutdown();
+        platform->shutdown();
+        hasWindow = false;
+    }
+
+    void SetUp() override {
+        if (!skipReason.empty()) {
+            GTEST_SKIP() << skipReason;
+        }
+        ASSERT_TRUE(setupError.empty()) << setupError;
+    }
+
+    void TearDown() override {
+        for (const MeshHandle_t mesh : meshes) {
+            renderer->destroyMesh(mesh);
+        }
+        for (const MaterialId_t material : ownMaterials) {
+            materials->destroy(material);
+        }
+        for (const GpuTextureHandle_t texture : targets) {
+            graphics->destroy(texture);
+        }
+        for (const LightHandle_t light : lights) {
+            lighting->destroy(light);
+        }
+    }
+
+    static RendererDesc_t rendererDesc() {
+        return {.graphics = graphics, .shaders = shaders, .materials = materials, .lighting = lighting, .visibility = world,
+                .postfx = postfx, .text = text, .vars = vars};
+    }
+
+    // --- resources, freed by TearDown ---
+
+    MeshHandle_t box() {
+        const MeshData_t data = makeBoxMesh("box");
+        const MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("box", data.vertices, data.indices));
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    MeshHandle_t plane(float halfExtent) {
+        const MeshData_t data = makePlaneMesh("plane", halfExtent);
+        const MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("plane", data.vertices, data.indices));
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    // The box with every vertex on joint 0.
+    MeshHandle_t skinnedBox() {
+        const MeshData_t data = makeBoxMesh("skinned");
+        std::vector<anim::SkinnedVertex_t> vertices;
+        for (const Vertex_t& vertex : data.vertices) {
+            vertices.push_back({.position = vertex.position, .normal = vertex.normal, .uv = vertex.uv, .joints = {0, 0, 0, 0},
+                                .weights = {1.0f, 0.0f, 0.0f, 0.0f}});
+        }
+        const MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<anim::SkinnedVertex_t, uint32_t>(
+            "skinned", vertices, data.indices, EVertexLayout::kPosNormalUvSkin));
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    MaterialId_t material(std::string_view templateName, const glm::vec4& color) {
+        const MaterialTemplateId_t id = templateName == "window_test_blend" ? blendTemplate : materials->findTemplate(templateName);
+        const MaterialId_t instance = materials->create(id);
+        EXPECT_TRUE(materials->setColor(instance, "base_color", color)) << templateName;
+        ownMaterials.push_back(instance);
+        return instance;
+    }
+
+    GpuTextureHandle_t target(uint32_t width = kSize, uint32_t height = kSize) {
+        const GpuTextureHandle_t texture = graphics->createTexture({.width = width, .height = height, .format = EGpuFormat::kRgba8Unorm,
+                                                                    .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled,
+                                                                    .debugName = "window-test-target"}, {});
+        EXPECT_TRUE(texture.valid()) << graphics->lastError();
+        targets.push_back(texture);
+        return texture;
+    }
+
+    // --- frames ---
+
+    // Camera at (0, 0, 5) looking toward -Z, 60 degrees, square.
+    static ViewDesc_t frontView(GpuTextureHandle_t into) {
+        return {.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, 5.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f}),
+                .projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f),
+                .target = into};
+    }
+
+    static void pump() {
+        if (IThreads* threads = e2e::threads()) {
+            threads->pumpMain();
+        }
+        if (IFiles* files = e2e::files()) {
+            files->pump();
+        }
+        shaders->pump();
+        materials->pump();
+        postfx->pump();
+        std::ignore = platform->pollEvents();
+    }
+
+    // One frame: views and draws come from `fill`, called between beginFrame and endFrame.
+    static void frame(const std::function<void()>& fill) {
+        lighting->beginFrame();
+        renderer->beginFrame({.timeSeconds = 0.0f, .deltaSeconds = 1.0f / 60.0f});
+        fill();
+        renderer->endFrame();
+    }
+
+    // Draws the frame until every shader it needs is ready and `done` (if given) holds, for a few frames in a row.
+    // Never longer than the timeout; the caller checks the pixels after.
+    static bool settle(const std::function<void()>& fill, const std::function<bool()>& done = {}) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        int quiet = 0;
+        while (std::chrono::steady_clock::now() < deadline) {
+            pump();
+            frame(fill);
+            const bool ready = shaders->pending() == 0 && materials->stats().compiling == 0 && postfx->ready() &&
+                               renderer->stats().fallbacks == 0 && (!done || done());
+            quiet = ready ? quiet + 1 : 0;
+            if (quiet >= 3) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        // What was still not ready, so a timeout names its cause.
+        const RenderStats_t& stats = renderer->stats();
+        ADD_FAILURE() << "not settled: shaders pending " << shaders->pending() << ", materials compiling "
+                      << materials->stats().compiling << ", postfx ready " << postfx->ready() << ", fallbacks " << stats.fallbacks
+                      << ", not drawn " << stats.notDrawn << ", batches " << stats.batches << ", done "
+                      << (!done || done()) << "; renderer: " << renderer->lastError() << "; graphics: " << graphics->lastError();
+        return false;
+    }
+
+    static Pixel_t pixel(const std::vector<std::byte>& pixels, uint32_t width, uint32_t x, uint32_t y) {
+        const size_t at = (static_cast<size_t>(y) * width + x) * 4;
+        if (at + 3 >= pixels.size()) {
+            return {};
+        }
+        return {std::to_integer<int>(pixels[at]), std::to_integer<int>(pixels[at + 1]), std::to_integer<int>(pixels[at + 2]),
+                std::to_integer<int>(pixels[at + 3])};
+    }
+
+    static inline IPlatform* platform = nullptr;
+    static inline IGraphics* graphics = nullptr;
+    static inline IShaderCompiler* compiler = nullptr;
+    static inline IShaders* shaders = nullptr;
+    static inline IMaterials* materials = nullptr;
+    static inline ILighting* lighting = nullptr;
+    static inline IPostFx* postfx = nullptr;
+    static inline IVisibilityFactory* visibilityFactory = nullptr;
+    static inline IVisibilityWorld* world = nullptr;
+    static inline IText* text = nullptr;
+    static inline IRenderer* renderer = nullptr;
+    static inline IVars* vars = nullptr;
+    static inline FamilyId_t font = kNoFamily;
+    static inline MaterialTemplateId_t blendTemplate;
+    static inline bool hasWindow = false;
+    static inline std::string skipReason;
+    static inline std::string setupError;
+
+    std::vector<MeshHandle_t> meshes;
+    std::vector<MaterialId_t> ownMaterials;
+    std::vector<GpuTextureHandle_t> targets;
+    std::vector<LightHandle_t> lights;
+};
+
+TEST_F(Window, HasADrawableSizeAndANativeHandle) {
+    EXPECT_NE(platform->nativeWindow(), nullptr);
+    EXPECT_GE(platform->drawableSize().x, 320);
+    EXPECT_GE(platform->drawableSize().y, 240);
+    EXPECT_GE(platform->pixelDensity(), 1.0f);
+    EXPECT_FALSE(platform->keyDownByName("W"));
+}
+
+TEST_F(Window, RendererReportsItsBackend) {
+    EXPECT_STREQ(renderer->capabilities().backendName, graphics->capabilities().backendName);
+    EXPECT_GT(renderer->capabilities().maxTextureSize, 0u);
+    EXPECT_TRUE(renderer->capabilities().depthZeroToOne);
+    EXPECT_EQ(renderer->capabilities().maxViews, kMaxViews);
+}
+
+TEST_F(Window, MeshesAreCreatedAndDestroyedByHandle) {
+    const MeshHandle_t mesh = box();
+    ASSERT_TRUE(mesh.valid()) << renderer->lastError();
+    const MeshHandle_t skinned = skinnedBox();
+    ASSERT_TRUE(skinned.valid()) << renderer->lastError();
+    renderer->destroyMesh(mesh);
+    renderer->destroyMesh(mesh);  // twice: nothing
+    renderer->destroyMesh(skinned);
+}
+
+TEST_F(Window, EmptyMeshIsRejectedWithAnError) {
+    EXPECT_FALSE(renderer->createMesh({}).valid());
+    EXPECT_STRNE(renderer->lastError(), "");
+}
+
+TEST_F(Window, RendererNeedsGraphicsShadersAndMaterials) {
+    renderer->shutdown();
+    EXPECT_FALSE(renderer->initialize({}));
+    EXPECT_STRNE(renderer->lastError(), "");
+    EXPECT_FALSE(renderer->initialize({.graphics = graphics, .shaders = shaders}));
+    ASSERT_TRUE(renderer->initialize(rendererDesc())) << renderer->lastError();
+}
+
+TEST_F(Window, AFrameWithNothingSubmittedClears) {
+    const GpuTextureHandle_t into = target();
+    ViewDesc_t view = frontView(into);
+    view.clearColor = {0.25f, 0.5f, 0.75f, 1.0f};
+    ASSERT_TRUE(settle([&] { renderer->setView(view); }));
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    for (const auto& [x, y] : {std::pair{0u, 0u}, std::pair{kSize / 2, kSize / 2}, std::pair{kSize - 1, kSize - 1}}) {
+        const Pixel_t p = pixel(pixels, kSize, x, y);
+        EXPECT_NEAR(p.r, 64, 3);
+        EXPECT_NEAR(p.g, 128, 3);
+        EXPECT_NEAR(p.b, 191, 3);
+    }
+    EXPECT_EQ(renderer->stats().views, 1u);
+    EXPECT_EQ(renderer->stats().batches, 0u);
+}
+
+TEST_F(Window, AnUnlitBoxIsDrawnAndCounted) {
+    const GpuTextureHandle_t into = target();
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f})};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit(item);
+    })) << renderer->lastError();
+    const RenderStats_t& stats = renderer->stats();
+    EXPECT_EQ(stats.submitted, 1u);
+    EXPECT_EQ(stats.visible, 1u);
+    EXPECT_EQ(stats.batches, 1u);
+    EXPECT_EQ(stats.triangles, 12u);  // no light, no shadow pass
+    EXPECT_GE(stats.meshes, 1u);
+    const Pixel_t centre = pixel(graphics->readTexture(into), kSize, kSize / 2, kSize / 2);
+    EXPECT_GT(centre.r, 240);
+    EXPECT_LT(centre.g, 10);
+}
+
+TEST_F(Window, SeveralViewsInOneFrameLandInTheirViewports) {
+    const GpuTextureHandle_t into = target(kSize * 2, kSize);
+    // Left view shows layer 0 (nothing), right view shows layer 1 (the red box).
+    ViewDesc_t left = frontView(into);
+    left.width = kSize;
+    left.layerMask = 1u << 0;
+    left.clearColor = {0.0f, 0.0f, 1.0f, 1.0f};
+    ViewDesc_t right = left;
+    right.x = kSize;
+    right.layerMask = 1u << 1;
+    right.clearColor = {0.0f, 1.0f, 0.0f, 1.0f};
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .layer = 1};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(left);
+        renderer->setView(right);
+        renderer->submit(item);
+    }));
+    EXPECT_EQ(renderer->stats().views, 2u);
+    EXPECT_EQ(renderer->stats().batches, 1u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    const Pixel_t leftCentre = pixel(pixels, kSize * 2, kSize / 2, kSize / 2);
+    const Pixel_t rightCentre = pixel(pixels, kSize * 2, kSize + kSize / 2, kSize / 2);
+    const Pixel_t rightCorner = pixel(pixels, kSize * 2, kSize * 2 - 1, 0);
+    EXPECT_GT(leftCentre.b, 240);   // left: its clear colour
+    EXPECT_GT(rightCentre.r, 240);  // right: the box
+    EXPECT_GT(rightCorner.g, 240);  // right: its clear colour around the box
+}
+
+TEST_F(Window, RenderToTextureAndTheSwapchainInOneFrame) {
+    const GpuTextureHandle_t into = target();
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {0.0f, 1.0f, 0.0f, 1.0f})};
+    const auto fill = [&] {
+        renderer->setView(frontView({}));  // the swapchain: the renderer begins and ends the graphics frame itself
+        renderer->setView(frontView(into));
+        renderer->submit(item);
+    };
+    ASSERT_TRUE(settle(fill));
+    EXPECT_FALSE(graphics->currentFrame().has_value());  // ended by the renderer
+    const Pixel_t centre = pixel(graphics->readTexture(into), kSize, kSize / 2, kSize / 2);
+    EXPECT_GT(centre.g, 240);
+}
+
+TEST_F(Window, InstancedDrawsAreCountedAsOneBatch) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = box();
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    std::vector<DrawItem_t> items;
+    for (int i = 0; i < 10; ++i) {
+        const glm::mat4 transform = glm::scale(glm::translate(glm::mat4{1.0f}, glm::vec3{-2.25f + 0.5f * static_cast<float>(i), 0.0f, 0.0f}),
+                                               glm::vec3{0.3f});
+        items.push_back({.mesh = mesh, .material = red, .transform = transform});
+    }
+    ASSERT_TRUE(settle(
+        [&] {
+            renderer->setView(frontView(into));
+            renderer->submit(items);
+        },
+        [] { return renderer->stats().batches == 1; }))
+        << "instanced variant never became ready: " << renderer->lastError();
+    EXPECT_EQ(renderer->stats().batches, 1u);
+    EXPECT_EQ(renderer->stats().instances, 10u);
+    EXPECT_EQ(renderer->stats().triangles, 120u);
+    // Each instance must land at its own place: the boxes sit at x = -2.25 + 0.5 i (0.3 wide), with gaps between.
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    const float pixelsPerMetre = static_cast<float>(kSize) / 2.0f / (5.0f * std::tan(glm::radians(30.0f)));
+    const auto column = [&](float x) { return static_cast<uint32_t>(static_cast<float>(kSize) / 2.0f + x * pixelsPerMetre); };
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_GT(pixel(pixels, kSize, column(-2.25f + 0.5f * static_cast<float>(i)), kSize / 2).r, 240) << "box " << i;
+    }
+    EXPECT_LT(pixel(pixels, kSize, kSize / 2, kSize / 2).r, 10) << "the gap between two boxes";
+}
+
+TEST_F(Window, CulledObjectsAreNotDrawn) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = box();
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    const glm::mat4 behind = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 0.0f, 20.0f});  // behind the camera
+    const VisibilityHandle_t inFront = world->add({.min = glm::vec3{-0.5f}, .max = glm::vec3{0.5f}}, {});
+    const VisibilityHandle_t outOfView = world->add({.min = glm::vec3{-0.5f, -0.5f, 19.5f}, .max = glm::vec3{0.5f, 0.5f, 20.5f}}, {});
+    ASSERT_NE(inFront, 0u);
+    ASSERT_NE(outOfView, 0u);
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit({.mesh = mesh, .material = red, .visibility = inFront});
+        renderer->submit({.mesh = mesh, .material = red, .transform = behind, .visibility = outOfView});
+    }));
+    EXPECT_EQ(renderer->stats().submitted, 2u);
+    EXPECT_EQ(renderer->stats().culled, 1u);
+    EXPECT_EQ(renderer->stats().visible, 1u);
+    EXPECT_EQ(renderer->stats().triangles, 12u);
+    world->remove(inFront);
+    world->remove(outOfView);
+}
+
+// A sun from the side above: the box at (0, 2, 0) shadows the ground at x = 2; the ground at x = -3 is lit.
+TEST_F(Window, ALitAndAShadowedPixelThroughTheLitMaterial) {
+    const GpuTextureHandle_t into = target();
+    const LightHandle_t sun = lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, 0.0f},
+                                                .color = glm::vec3{1.0f}, .intensity = 2.0f, .castsShadows = true});
+    lights.push_back(sun);
+    const MaterialId_t white = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white};
+    const DrawItem_t caster{.mesh = box(), .material = white, .transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 2.0f, 0.0f})};
+    // Looking straight down from y = 10; +X is to the right of the image, the image row of z = 0 is the middle one.
+    const ViewDesc_t view{.view = glm::lookAtRH(glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 0.0f, -1.0f}),
+                          .projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f),
+                          .target = into};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(ground);
+        renderer->submit(caster);
+    })) << renderer->lastError();
+    EXPECT_GE(renderer->stats().shadowViews, 1u);
+    EXPECT_GE(renderer->stats().shadowDrawCalls, 1u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    const float pixelsPerMetre = static_cast<float>(kSize) / 2.0f / (10.0f * std::tan(glm::radians(30.0f)));
+    const auto column = [&](float x) { return static_cast<uint32_t>(static_cast<float>(kSize) / 2.0f + x * pixelsPerMetre); };
+    const Pixel_t lit = pixel(pixels, kSize, column(-3.0f), kSize / 2);
+    const Pixel_t shadowed = pixel(pixels, kSize, column(2.0f), kSize / 2);
+    EXPECT_GT(lit.r, 100);
+    EXPECT_GT(lit.r, shadowed.r * 2) << "lit " << lit.r << ", shadowed " << shadowed.r;
+}
+
+TEST_F(Window, ATransparentObjectBlendsOverAnOpaqueOne) {
+    ASSERT_TRUE(blendTemplate.valid()) << materials->lastError();
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = box();
+    const DrawItem_t opaque{.mesh = mesh, .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}),
+                            .transform = glm::scale(glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 0.0f, -1.0f}), glm::vec3{2.0f})};
+    const DrawItem_t glass{.mesh = mesh, .material = material("window_test_blend", {0.0f, 0.0f, 1.0f, 0.5f}),
+                           .transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 0.0f, 1.0f})};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit(glass);  // submitted first: the renderer still draws it after the opaque box
+        renderer->submit(opaque);
+    }));
+    const Pixel_t centre = pixel(graphics->readTexture(into), kSize, kSize / 2, kSize / 2);
+    // The built-in templates are double sided, so the glass box blends twice at half alpha (back face, then front
+    // face): a quarter of the red stays and three quarters are blue.
+    EXPECT_NEAR(centre.r, 64, 10);
+    EXPECT_NEAR(centre.b, 191, 10);
+    EXPECT_LT(centre.g, 10);
+}
+
+TEST_F(Window, ASkinnedMeshDrawsWithItsBones) {
+    const GpuTextureHandle_t into = target();
+    const std::array<glm::mat4, 1> bones{glm::translate(glm::mat4{1.0f}, glm::vec3{1.5f, 0.0f, 0.0f})};
+    const DrawItem_t item{.mesh = skinnedBox(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .bones = bones};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit(item);
+    })) << renderer->lastError();
+    EXPECT_EQ(renderer->stats().batches, 1u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    const float pixelsPerMetre = static_cast<float>(kSize) / 2.0f / (5.0f * std::tan(glm::radians(30.0f)));
+    const auto moved = static_cast<uint32_t>(static_cast<float>(kSize) / 2.0f + 1.5f * pixelsPerMetre);
+    EXPECT_GT(pixel(pixels, kSize, moved, kSize / 2).r, 200);       // where the bone moved it
+    EXPECT_LT(pixel(pixels, kSize, kSize / 2, kSize / 2).r, 50);    // not in its bind pose
+}
+
+TEST_F(Window, WorldSpaceTextDrawsPixels) {
+    ASSERT_NE(font, kNoFamily) << text->lastError();
+    const GpuTextureHandle_t into = target();
+    const auto fill = [&] {
+        renderer->setView(frontView(into));
+        renderer->submitText({.family = font, .utf8 = "HELLO", .height = 1.0f, .color = {1.0f, 1.0f, 1.0f, 1.0f}});
+    };
+    ASSERT_TRUE(settle(fill)) << renderer->lastError();
+    EXPECT_EQ(renderer->stats().textGlyphs, 5u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    int lit = 0;
+    for (uint32_t y = 0; y < kSize; ++y) {
+        for (uint32_t x = 0; x < kSize; ++x) {
+            lit += pixel(pixels, kSize, x, y).r > 128 ? 1 : 0;
+        }
+    }
+    EXPECT_GT(lit, 20);
+
+    // A billboard faces the camera too.
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submitText({.family = font, .utf8 = "HI", .height = 1.0f, .color = {1.0f, 1.0f, 1.0f, 1.0f}, .billboard = true});
+    }));
+    EXPECT_EQ(renderer->stats().textGlyphs, 2u);
+}
+
+TEST_F(Window, ThePostStackOfAViewIsApplied) {
+    // A custom effect, the way a game adds one (registered once per process; a repeated run finds it registered).
+    std::ignore = postfx->registerEffect({.name = "window_test_invert",
+                                          .shader = "test_postfx_invert",
+                                          .parameters = {{.name = "amount", .type = EPostParamType::kFloat, .defaultValue = 1.0f}}});
+    const PostStackId_t stack = postfx->createStack();
+    ASSERT_TRUE(postfx->setEnabled(stack, "window_test_invert", true)) << postfx->lastError();
+    const GpuTextureHandle_t into = target();
+    ViewDesc_t view = frontView(into);
+    view.clearColor = {0.1f, 0.2f, 0.3f, 1.0f};
+    view.postStack = stack;
+    ASSERT_TRUE(settle([&] { renderer->setView(view); }));
+    const Pixel_t p = pixel(graphics->readTexture(into), kSize, kSize / 2, kSize / 2);
+    EXPECT_NEAR(p.r, 230, 4);
+    EXPECT_NEAR(p.g, 204, 4);
+    EXPECT_NEAR(p.b, 179, 4);
+    postfx->destroyStack(stack);
+}
+
+TEST_F(Window, DebugLinesDraw) {
+    const GpuTextureHandle_t into = target();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submitDebugLine({-3.0f, 0.0f, 0.0f}, {3.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f});
+    }));
+    EXPECT_EQ(renderer->stats().debugLines, 1u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    int green = 0;
+    for (uint32_t y = kSize / 2 - 2; y <= kSize / 2 + 2; ++y) {
+        green += pixel(pixels, kSize, kSize / 4, y).g > 200 ? 1 : 0;
+    }
+    EXPECT_GE(green, 1);
+}
+
+TEST_F(Window, DestroyedOrInvalidHandlesAreSkippedQuietly) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = box();
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    const MeshHandle_t live = box();
+    renderer->destroyMesh(mesh);
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit({.mesh = mesh, .material = red});            // stale mesh
+        renderer->submit({.mesh = MeshHandle_t{}, .material = red});  // never valid
+        renderer->submit({.mesh = live, .material = MaterialId_t{}}); // no material
+    }));
+    EXPECT_EQ(renderer->stats().batches, 0u);
+    EXPECT_EQ(renderer->stats().triangles, 0u);
+}
+
+// The host begins the graphics frame: the renderer draws into it and leaves presenting to the host.
+TEST_F(Window, RendererDrawsIntoAFrameTheHostBegan) {
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f})};
+    const GpuTextureHandle_t warmUp = target();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(warmUp));
+        renderer->submit(item);
+    }));
+    for (int i = 0; i < 3; ++i) {
+        pump();
+        if (!graphics->beginFrame()) {
+            continue;  // minimized or covered: no swapchain image
+        }
+        frame([&] {
+            renderer->setView(frontView({}));
+            renderer->submit(item);
+        });
+        EXPECT_TRUE(graphics->currentFrame().has_value());  // still open: the host ends it
+        graphics->endFrame();
+        EXPECT_EQ(renderer->stats().views, 1u);
+        EXPECT_EQ(renderer->stats().batches, 1u);
+    }
+}
+
+}  // namespace

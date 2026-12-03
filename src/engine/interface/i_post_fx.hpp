@@ -1,0 +1,215 @@
+#pragma once
+
+#include "engine/interface/graphics_types.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
+
+namespace zigzag {
+
+class IGraphics;
+class IShaders;
+class IVars;
+
+// postfx.dll interface: the image after the scene, for the 3D and the 2D renderer alike. A stack per camera holds
+// an ordered list of effects (built-in and custom), each with an enabled flag and typed parameters; volumes override
+// parameters by camera position; render() runs the enabled effects from an HDR input into an output.
+//
+// Order of use (main thread only, like IGraphics):
+//   initialize -> createStack -> set* / createVolume -> every frame: pump() (after IShaders::pump()), then
+//   render({stack, input, ...}) at the place in the frame where the image is finished -> shutdown
+//
+// Effects are named by strings (kPostBloom ..., or the name a custom effect was registered with); parameters too.
+// A new stack holds every effect, all disabled, in the default order; with nothing enabled render() copies the
+// input. Colours are linear (not sRGB). See docs/postfx.md for every effect and its parameters.
+
+struct PostStackId_t {
+    uint32_t index = 0;
+    uint32_t generation = 0;  // 0: invalid
+
+    [[nodiscard]] constexpr bool valid() const { return generation != 0; }
+    friend constexpr bool operator==(const PostStackId_t&, const PostStackId_t&) = default;
+};
+
+struct PostVolumeId_t {
+    uint32_t index = 0;
+    uint32_t generation = 0;  // 0: invalid
+
+    [[nodiscard]] constexpr bool valid() const { return generation != 0; }
+    friend constexpr bool operator==(const PostVolumeId_t&, const PostVolumeId_t&) = default;
+};
+
+// Built-in effects, in their default order.
+inline constexpr char kPostDepthOfField[] = "dof";
+inline constexpr char kPostBloom[] = "bloom";
+inline constexpr char kPostExposure[] = "exposure";
+inline constexpr char kPostTonemap[] = "tonemap";
+inline constexpr char kPostGrading[] = "grading";
+inline constexpr char kPostOutline[] = "outline";
+inline constexpr char kPostFxaa[] = "fxaa";
+inline constexpr char kPostPixelate[] = "pixelate";
+inline constexpr char kPostPalette[] = "palette";
+inline constexpr char kPostChromatic[] = "chromatic";
+inline constexpr char kPostCrt[] = "crt";
+inline constexpr char kPostVignette[] = "vignette";
+inline constexpr char kPostGrain[] = "grain";
+
+inline constexpr uint32_t kPostMaxParams = 31;   // non-texture parameters of one effect (one float4 each)
+inline constexpr uint32_t kPostMaxTextures = 4;  // texture parameters of one effect (t2..t5)
+
+// kVec4 and kColor both hold a glm::vec4; a colour is linear rgba.
+enum class EPostParamType : uint8_t { kFloat, kInt, kVec4, kColor, kTexture };
+
+// The order of the alternatives is fixed: float, int, vec4 (kVec4 and kColor), texture.
+using PostValue_t = std::variant<float, int, glm::vec4, GpuTextureHandle_t>;
+
+struct PostParamDesc_t {
+    std::string name;
+    EPostParamType type = EPostParamType::kFloat;
+    PostValue_t defaultValue{0.0f};  // must hold the alternative of `type` (a texture: an invalid handle = white)
+};
+
+enum class EPostPlace : uint8_t { kBefore, kAfter };
+
+// A custom effect: one full-screen fragment shader. It includes "postfx_common.hlsli" and follows its bindings
+// (t0 colour, t1 depth, t2.. texture parameters, b1 the parameters as float4s in declaration order) and returns
+// postOutput(colour).
+struct PostEffectDesc_t {
+    std::string name;    // unique among all effects
+    std::string shader;  // "my_effect" = shaders/my_effect.hlsl (through IShaders)
+    std::string entry = "fragment_main";
+    std::vector<PostParamDesc_t> parameters;
+    bool requiresDepth = false;  // skipped in a frame without depth (otherwise t1 is white = far)
+    // Where it goes in the default order and in every existing stack. relativeTo "": the start (kBefore) or the
+    // end (kAfter).
+    EPostPlace place = EPostPlace::kBefore;
+    std::string relativeTo = kPostTonemap;
+};
+
+enum class EPostVolumeShape : uint8_t {
+    kGlobal,  // everywhere
+    kBox,     // axis-aligned: center +- halfExtents
+    kSphere,  // center, radius
+};
+
+// The weight at a position is 1 inside the shape and falls linearly to 0 over blendDistance outside it, times
+// `weight`. Volumes apply from low to high priority (equal priority: creation order), each blending its overrides
+// onto the result so far by its weight: floats and vectors are interpolated; ints, textures and enabled flags
+// switch when the weight reaches 0.5.
+struct PostVolumeDesc_t {
+    EPostVolumeShape shape = EPostVolumeShape::kGlobal;
+    glm::vec3 center{0.0f};
+    glm::vec3 halfExtents{1.0f};
+    float radius = 1.0f;
+    float blendDistance = 0.0f;
+    float weight = 1.0f;  // 0..1
+    int priority = 0;
+};
+
+struct PostCamera_t {
+    glm::vec3 position{0.0f};  // picks the volumes
+    // For effects that read depth: depth 0..1 (not reversed) between these planes.
+    float nearPlane = 0.1f;
+    float farPlane = 1000.0f;
+    bool orthographic = false;
+};
+
+struct PostRenderDesc_t {
+    PostStackId_t stack;  // stale or invalid: the input is copied
+    GpuTextureHandle_t input;  // colour (HDR), sampled; any size (it is scaled to the output)
+    GpuTextureHandle_t depth;  // optional: sampled depth of the same view
+    // Invalid: this frame's swapchain image (IGraphics::currentFrame()); written sRGB-encoded when its format does
+    // not encode by itself. A texture: a colour target; its size is the output size.
+    GpuTextureHandle_t output;
+    bool encodeSrgb = false;  // texture outputs only: write sRGB-encoded values into a non-sRGB format
+    float time = 0.0f;  // seconds; film grain is a function of it (the same time gives the same grain)
+    PostCamera_t camera;
+};
+
+struct PostFxDesc_t {
+    // nullptr: stacks, volumes and resolve work, render() does nothing (tools, tests without a GPU).
+    IGraphics* graphics = nullptr;
+    // nullptr: no shader is ever ready; render() copies.
+    IShaders* shaders = nullptr;
+    // postfx_enable, postfx_quality and postfx_<effect> for every built-in; nullptr: everything on, quality 1.
+    IVars* vars = nullptr;
+};
+
+// The last render() call, except targets / targetBytes (alive now).
+struct PostFxStats_t {
+    uint32_t passes = 0;  // full-screen draws
+    uint32_t effects = 0;  // effects that ran
+    uint64_t pixelsShaded = 0;
+    bool copied = false;  // nothing ran: the input was copied
+    uint32_t targets = 0;  // intermediate targets in the pool
+    uint64_t targetBytes = 0;
+};
+
+class IPostFx {
+public:
+    virtual ~IPostFx() = default;
+
+    // Calling it again starts over (every stack, volume and custom effect is forgotten). Loads the built-in shaders
+    // (compiled in jobs; until they are ready render() copies) and defines the variables. false: a GPU resource
+    // could not be made (see lastError()).
+    virtual bool initialize(const PostFxDesc_t& desc) = 0;
+    virtual void shutdown() = 0;  // frees every GPU resource
+    // Main thread, once per frame after IShaders::pump(): turns ready bytecode into GPU shaders (hot reload too).
+    virtual void pump() = 0;
+    // Every shader (built-in and custom) is ready. Until the built-ins are, render() copies; a custom effect whose
+    // shader is not ready (or failed) is skipped.
+    [[nodiscard]] virtual bool ready() const = 0;
+    [[nodiscard]] virtual const char* lastError() const = 0;
+
+    // --- stacks. Calls with a stale id, an unknown effect or parameter, or a wrong type do nothing and return false.
+    [[nodiscard]] virtual PostStackId_t createStack() = 0;
+    virtual void destroyStack(PostStackId_t stack) = 0;  // its volumes go with it
+    virtual bool setEnabled(PostStackId_t stack, std::string_view effect, bool enabled) = 0;
+    virtual bool setFloat(PostStackId_t stack, std::string_view effect, std::string_view name, float value) = 0;
+    virtual bool setInt(PostStackId_t stack, std::string_view effect, std::string_view name, int value) = 0;
+    virtual bool setVec(PostStackId_t stack, std::string_view effect, std::string_view name, const glm::vec4& value) = 0;
+    virtual bool setColor(PostStackId_t stack, std::string_view effect, std::string_view name, const glm::vec4& value) = 0;
+    // An invalid handle: the parameter's default (white 1x1).
+    virtual bool setTexture(PostStackId_t stack, std::string_view effect, std::string_view name, GpuTextureHandle_t value) = 0;
+    // The listed effects move to the front in the listed order; the others follow in their current order.
+    // false (nothing changes): an unknown or repeated name.
+    virtual bool setOrder(PostStackId_t stack, std::span<const std::string> effects) = 0;
+    // Every effect of the stack in run order (enabled or not). Empty for a stale id.
+    [[nodiscard]] virtual std::vector<std::string> order(PostStackId_t stack) const = 0;
+
+    // --- custom effects. false: the name is taken, the placement names no effect, too many parameters, a default of
+    // the wrong type, or a repeated parameter name.
+    virtual bool registerEffect(const PostEffectDesc_t& desc) = 0;
+
+    // --- volumes (belong to one stack)
+    [[nodiscard]] virtual PostVolumeId_t createVolume(PostStackId_t stack, const PostVolumeDesc_t& desc) = 0;
+    virtual bool setVolume(PostVolumeId_t volume, const PostVolumeDesc_t& desc) = 0;  // move / reshape
+    virtual void destroyVolume(PostVolumeId_t volume) = 0;
+    virtual bool overrideEnabled(PostVolumeId_t volume, std::string_view effect, bool enabled) = 0;
+    // The value must hold the parameter's alternative (see PostValue_t).
+    virtual bool overrideValue(PostVolumeId_t volume, std::string_view effect, std::string_view name, const PostValue_t& value) = 0;
+
+    // Blends the stack's settings with its volumes at the position into the settings render() uses. render() calls
+    // it itself with its camera position; call it directly to read the result below without rendering.
+    virtual void resolve(PostStackId_t stack, const glm::vec3& position) = 0;
+    // The result of the last resolve (or render) of the stack; nothing / false for unknown names or a stale id.
+    [[nodiscard]] virtual bool enabled(PostStackId_t stack, std::string_view effect) const = 0;
+    [[nodiscard]] virtual std::optional<PostValue_t> value(PostStackId_t stack, std::string_view effect, std::string_view name) const = 0;
+
+    // --- frame. Records passes through IGraphics (outside any render pass). Intermediate targets are pooled and
+    // follow the output's size (a target unused for a few renders is freed).
+    virtual void render(const PostRenderDesc_t& desc) = 0;
+    [[nodiscard]] virtual PostFxStats_t stats() const = 0;
+};
+
+inline constexpr char kPostFxInterface[] = "PostFx001";
+
+}  // namespace zigzag

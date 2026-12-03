@@ -1,14 +1,16 @@
 #pragma once
 
+#include "engine/interface/i_files.hpp"
 #include "engine/interface/i_log.hpp"
+#include "engine/interface/i_threads.hpp"
 
 #if defined(_WIN32)
-#define GAME_EXPORT __declspec(dllexport)
+#define ZIGZAG_EXPORT __declspec(dllexport)
 #else
-#define GAME_EXPORT __attribute__((visibility("default")))
+#define ZIGZAG_EXPORT __attribute__((visibility("default")))
 #endif
 
-namespace game {
+namespace zigzag {
 
 // The single entry point each module exports:  void* CreateInterface(const char*
 // name, int* returnCode). The returned pointer is static_cast to the interface type
@@ -52,30 +54,37 @@ template <typename Interface>
 [[nodiscard]] void *resolveInterface(const char *name, int *returnCode);
 void registerModuleFactory(CreateInterfaceFn factory);
 
-} // namespace game
+} // namespace zigzag
 
 // Registers the class under the interface name. ImplClass must be default constructible.
 // The instance is a function-local static: there is exactly one for as long as the module lives, and no ownership.
 // Usage (inside the module's own namespace):
-// GAME_EXPOSE_INTERFACE(CFoo, IFoo, kFooInterface);
-#define GAME_EXPOSE_INTERFACE(ImplClass, InterfaceType, versionName)           \
+// ZIGZAG_EXPOSE_INTERFACE(CFoo, IFoo, kFooInterface);
+#define ZIGZAG_EXPOSE_INTERFACE(ImplClass, InterfaceType, versionName)           \
   namespace {                                                                  \
   void *createInstance##ImplClass() {                                          \
     static ImplClass instance;                                                 \
     InterfaceType *typed = &instance;                                          \
     return typed;                                                              \
   }                                                                            \
-  const ::game::CInterfaceRegistration registration##ImplClass{                \
+  const ::zigzag::CInterfaceRegistration registration##ImplClass{                \
       &createInstance##ImplClass, versionName};                                \
   }
 
 // The module's single CreateInterface export. Called once in one .cpp file of each module.
-// BindLog: CModule::load binds the host's log sink to this module (no connect() needed in module code).
-#define GAME_EXPORT_MODULE()                                                   \
-  extern "C" GAME_EXPORT void *CreateInterface(const char *name,               \
+// BindLog / BindThreads / BindFiles: CModule::load hands the host's log sink, thread pool and file system to this
+// module (nothing to do in module code).
+#define ZIGZAG_EXPORT_MODULE()                                                   \
+  extern "C" ZIGZAG_EXPORT void *CreateInterface(const char *name,               \
                                                int *returnCode) {              \
-    return ::game::findLocalInterface(name, returnCode);                       \
+    return ::zigzag::findLocalInterface(name, returnCode);                       \
   }                                                                            \
-  extern "C" GAME_EXPORT void BindLog(::game::ILog *sink) {                    \
-    ::game::logging::bind(sink);                                               \
+  extern "C" ZIGZAG_EXPORT void BindLog(::zigzag::ILog *sink) {                    \
+    ::zigzag::logging::bind(sink);                                               \
+  }                                                                            \
+  extern "C" ZIGZAG_EXPORT void BindThreads(::zigzag::IThreads *threads) {         \
+    ::zigzag::threading::bind(threads);                                          \
+  }                                                                            \
+  extern "C" ZIGZAG_EXPORT void BindFiles(::zigzag::IFiles *fileSystem) {          \
+    ::zigzag::files::bind(fileSystem);                                           \
   }

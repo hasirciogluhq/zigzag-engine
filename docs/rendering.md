@@ -1,0 +1,106 @@
+# Rendering (`render.dll`, `Renderer001`)
+
+Interface: `src/engine/interface/i_renderer.hpp` (`IRenderer`); types: `interface/render_types.hpp`. The renderer is **the 3D frame only** (phase 3e of [plan.md](plan.md)): it owns meshes, views, the pass order, sorting, batching / instancing, skinning uploads, debug lines and world-space text. It owns **no look and no policy** (decision 12):
+
+| Question | Answered by | Page |
+| --- | --- | --- |
+| What does a surface look like? | `materials.dll` (`IMaterials::prepare`: pipeline, parameters, textures, sort key) | [materials.md](materials.md) |
+| What light arrives, which shadows? | `lighting.dll` (`ILighting::prepare`: shadow views, atlas, bindings, fog) | [lighting.md](lighting.md) |
+| What is skipped? | `visibility.dll` (`IVisibilityWorld::cull`) | [visibility.md](visibility.md) |
+| How is the image finished? | `postfx.dll` (`IPostFx::render`) | [postfx.md](postfx.md) |
+| Glyphs of world-space text | `text.dll` (`IText::layout`, atlas pages) | [text.md](text.md) |
+| GPU calls | `graphics.dll` (`IGraphics`); `render.dll` never includes SDL | [graphics.md](graphics.md) |
+| Bytecode of its own two shaders | `shaders.dll` (`render_debug.hlsl`, `render_text.hlsl`) | [shaders.md](shaders.md) |
+
+Every call across these borders takes arrays (decision 11): one `cull` for all views, one `prepare` per material pass and variant per frame, never a virtual call per object.
+
+**Conventions:** right-handed, +Y up, yaw 0 looks toward -Z, projection depth 0..1 (`perspectiveRH_ZO` / `orthoRH_ZO`), metres, seconds, radians. Colours handed to the renderer (clear colour, debug lines, text) are linear HDR.
+
+## Host wiring (in this order)
+
+```cpp
+platform->createWindow({...});
+graphics->initialize({.window = platform->nativeWindow()});
+shaders->initialize({.compiler = compiler /* may be nullptr */, .vars = vars, .targets = {deviceTarget}});
+lighting->initialize({.graphics = graphics, .shaders = shaders, .vars = vars});
+materials->initialize({.graphics = graphics, .shaders = shaders, .vars = vars, .defines = lighting->shaderDefines()});
+postfx->initialize({.graphics = graphics, .shaders = shaders, .vars = vars});
+IVisibilityWorld* world = visibilityFactory->createWorld();
+text->bindVars(vars);
+renderer->initialize({.graphics = graphics, .shaders = shaders, .materials = materials, .lighting = lighting,
+                      .visibility = world, .postfx = postfx, .text = text, .vars = vars});
+
+const MeshData_t box = makeBoxMesh("box");
+MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("box", box.vertices, box.indices));
+MaterialId_t red = materials->create(materials->findTemplate("lit"));
+materials->setColor(red, "base_color", {1, 0, 0, 1});
+VisibilityHandle_t seen = world->add(bounds, {.flags = kVisibilityDynamic});
+PostStackId_t stack = postfx->createStack();
+postfx->setEnabled(stack, kPostTonemap, true);
+```
+
+Every frame:
+
+```cpp
+threads->pumpMain(); files->pump(); shaders->pump(); materials->pump(); postfx->pump();
+lighting->beginFrame(); lighting->submit(shortLivedLights);   // the game's lights (handles persist)
+renderer->beginFrame({.timeSeconds = t, .deltaSeconds = dt});
+renderer->setView({.view = camera.view(), .projection = camera.projection(), .postStack = stack});
+renderer->submit(items);                                       // std::span<const DrawItem_t>, or one item
+renderer->submitText({.family = font, .utf8 = "Door", .transform = model, .billboard = true});
+renderer->submitDebugLine(from, to, {0, 1, 0, 1});
+renderer->endFrame();
+```
+
+Shutdown in reverse: renderer first, then the modules it was given. The renderer never calls `lighting->beginFrame()` (that would drop the game's lights) and never pumps another module.
+
+## What it receives
+
+`RendererDesc_t`: `graphics`, `shaders`, `materials` are required. `lighting` may be null (no shadows, no light bindings: draw only materials that do not include `lighting.hlsli`). `visibility` null: nothing is culled. `postfx` null: the HDR image is blitted into the output unfinished. `text` null: `submitText` does nothing. `vars`: the variables below.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `render_scale` | 1 (0.25..2) | HDR target size per view pixel; postfx scales to the view |
+| `render_instancing` | on | equal (material, mesh) runs become one instanced draw |
+
+## Views
+
+`setView` **adds** a view (at most `kMaxViews` = 16 per frame); views are drawn in the order set. Each view has camera matrices (near / far are read from the projection), a **target** (invalid: this frame's swapchain image; a texture: render-to-texture, a colour target of the host's), a **rectangle** of the target (`x, y, width, height`; 0 = whole target: split screen, picture in picture), a postfx **stack**, a **layer mask** (a draw shows when `(layerMask >> item.layer) & 1`), a clear colour and `encodeSrgb` for texture targets.
+
+Every view draws into its own pooled HDR (`RGBA16F`) + depth target of `rectangle * render_scale`; views of one size share them (they are recorded one after another). `postfx` resolves the HDR image into the view's output: straight into the target when the view covers all of it, otherwise into a pooled image of the target's format that is then copied into the rectangle (`PostRenderDesc_t` has no output rectangle). Pool entries unused for 3 frames are freed.
+
+## Draw items
+
+`DrawItem_t`: `mesh`, `material` (`MaterialId_t` from `IMaterials`), `transform`, `bones` (skin matrices of a skinned mesh, copied, at most `kMaxBones` = 128; empty = bind pose), `visibility` (the object's handle in the visibility world; 0 = never culled), `layer` (0..31), `castShadow`, `fullscreen` (no mesh: a full-screen triangle, for materials like the built-in `sky`; never culled, never in shadow passes). Stale meshes or materials are skipped quietly.
+
+**Meshes** are geometry, so they stay here: `createMesh(MeshDesc_t)` / `destroyMesh`. Layouts follow the material slot convention (`i_materials.hpp`): `kPosNormalUv` (loc 0 position, 1 normal, 2 uv; 32 bytes, `Vertex_t`) and `kPosNormalUvSkin` (+ 3 joints as `ubyte4`, 4 weights; 52 bytes, `anim::SkinnedVertex_t`). Instanced draws add buffer 1 per instance with the model matrix columns at locations 8..11.
+
+## The frame (`endFrame`)
+
+1. **Frame:** with `graphics->currentFrame()` open (the host began it) the renderer draws into it and leaves it open; otherwise, when a view targets the swapchain, it begins and ends the graphics frame itself; with texture views only it `submit()`s.
+2. **Lighting:** `lighting->prepare(view)` for every view (shadow views, atlas, fog). Lighting keeps one view's GPU data at a time, so views after the first are prepared again right before they are drawn.
+3. **Visibility:** one `cull` for every camera view and every shadow view of the frame (shadow views use their eye and far distance from lighting, the camera's layer mask).
+4. **Materials:** one `prepare` per material pass and variant for every material of the frame. Registered passes: colour (static, skinned, instanced, full-screen) into `RGBA16F` + the device's depth format; shadow (static, skinned, instanced) into lighting's atlas format with its depth bias. The instanced variant is asked only for materials drawn more than once with one mesh. A material whose shader still compiles draws the fallback `prepare` returns: nothing ever waits.
+5. **Sort and batch** per view and per shadow view: by queue, then by the materials' sort key, material, mesh, front to back; the transparent queue back to front. A run of equal (pipeline, material, mesh) becomes one instanced draw when the material's instanced variant is ready (not for transparent or skinned draws).
+6. **Upload** once, outside any pass: instance matrices, debug line vertices, text vertices and changed atlas rows.
+7. **Per view:** shadow pass (one depth pass on `frame.shadowAtlas`, per shadow view viewport + scissor = its atlas rect, view block with the shadow view's matrix) → `lighting->upload()` → colour pass (clear; view block pushed to vertex b0 and fragment b0; `bindLighting(lighting->bindings())` after every pipeline change) drawing the queues background, opaque, alpha-test, transparent, then world-space text, then debug lines, then the overlay queue → `postfx->render` into the view's output.
+
+The view block (`MaterialViewBlock_t`) carries view-projection, its inverse, camera position + time, lighting's fog (`LightingFrame_t::fog`) and the HDR target size. Object block (vertex b1) and bones (vertex b2) are pushed per draw; instanced draws read their matrices from the instance buffer.
+
+`stats()`: views, submitted, visible and culled (item × camera view), batches (an instanced draw is one), instances, fallbacks, not drawn, draw calls, triangles, shadow views and shadow draw calls, debug lines, text glyphs, passes, meshes.
+
+## World-space text
+
+`submitText(WorldText_t)` lays the text out at once through `IText::layout` (`pixelSize` is the raster size, `height` the world size of one em, `maxWidth` wraps in world units, `align` inside the block, `pivot` the point of the block at the origin). The text plane is the transform's XY plane facing +Z; `billboard` keeps only the position (and the scale of the first column) and faces each view's camera in the vertex shader. Glyph quads become triangles grouped by atlas page; each page is an `R8` texture of the renderer's, created from the page pixels and then updated with `IText::changedRows(page, version)` (several drawers share the atlas). Drawn by the renderer's own pipeline (`assets/shaders/render_text.hlsl`): depth-tested, not depth-written, alpha-blended after the transparent queue, coverage for bitmap pages, a smoothed edge for SDF pages; in every view whose layer mask shows its `layer`.
+
+## Debug lines
+
+`submitDebugLine(from, to, colour)`: at most `kMaxDebugLines` per frame, drawn in every view's HDR target with a depth test and no depth write (`assets/shaders/render_debug.hlsl`).
+
+## Camera (`engine/core/camera.hpp`)
+
+`CCamera`: position + yaw / pitch, clamped by `clampViewAngles` (pitch ±89°). `setPerspective` builds a 0..1-depth projection; `view()`, `projection()`, `viewProjection()`, `forward()`, `right()`.
+
+## Tests
+
+`src/tests/e2e/window_test.cpp` (skipped without a display): a suite fixture wires platform window → graphics → shadercompiler + shaders → lighting → materials, postfx, visibility, text → renderer and draws until every shader is ready (with a timeout). Pixels are read back from render-to-texture views (`IGraphics::readTexture`). Cases: backend caps, meshes by handle, a bad mesh fails with an error, initialize needs its modules, an empty frame clears, an unlit box is drawn and counted, two views in one frame land in their viewports (layer masks), a texture and the swapchain in one frame, ten equal boxes are one instanced batch, a culled object is not drawn, a lit and a shadowed pixel through the lit material and lighting, a transparent box blends over an opaque one, a skinned box moves with its bone, world-space text (and a billboard) draws pixels, a custom post effect changes the read-back, debug lines draw, stale handles are skipped, a frame the host began is drawn into and left open.

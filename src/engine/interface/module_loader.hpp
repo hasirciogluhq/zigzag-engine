@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <string_view>
 
-namespace game {
+namespace zigzag {
 
 // Dynamic module loader (dlopen / LoadLibrary). Loaded modules stay open until process exit.
 class CModule {
@@ -16,6 +16,11 @@ public:
 
     // Log sink bound to every loaded module (the host sets it when it loads log.dll; it goes to the modules' BindLog).
     static void setLogSink(ILog* sink);
+    // The same for the thread pool (threads.dll -> the modules' BindThreads). Modules loaded BEFORE this call do
+    // not get it: start threads right after the log.
+    static void setThreads(IThreads* threads);
+    // The same for the file system (files.dll -> the modules' BindFiles). Start it right after the threads.
+    static void setFiles(IFiles* fileSystem);
 
     [[nodiscard]] bool load(const std::filesystem::path& file);
     [[nodiscard]] CreateInterfaceFn factory() const { return m_factory; }
@@ -42,4 +47,15 @@ private:
 // Returns nullptr on failure; logs fall back to stderr (warn+) and the host can continue.
 [[nodiscard]] ILog* startLogging(CModule& module, const std::filesystem::path& engineDir, const LogConfig_t& config);
 
-}  // namespace game
+// Host helper, called on the main thread right after startLogging: loads threads.dll, starts the workers, and binds
+// it to this process and to modules loaded later. The host then calls pumpMain() once per frame and shutdown()
+// before leaving. Returns nullptr on failure; modules then do their background work inline.
+[[nodiscard]] IThreads* startThreads(CModule& module, const std::filesystem::path& engineDir, const ThreadsConfig_t& config = {});
+
+// Host helper, called on the main thread right after startThreads: loads files.dll, mounts every assets/ folder from
+// the working directory upward (mountAssetsUpward), and binds it to this process and to modules loaded later. The
+// host then calls pump() once per frame if it watches files. A host that links core also calls bindCoreFiles.
+// Returns nullptr on failure; the helpers then search assets/ upward themselves.
+[[nodiscard]] IFiles* startFiles(CModule& module, const std::filesystem::path& engineDir);
+
+}  // namespace zigzag

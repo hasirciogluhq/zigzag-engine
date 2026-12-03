@@ -1,5 +1,8 @@
 #include "engine/assets/skinned_loader.hpp"
 
+#include "engine/assets/loader2d.hpp"
+#include "engine/assets/model_loader.hpp"
+#include "engine/interface/i_files.hpp"
 #include "engine/interface/render_types.hpp"
 
 #include <assimp/Importer.hpp>
@@ -11,17 +14,14 @@
 #include <stb_image.h>
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
 #include <functional>
-#include <iterator>
 #include <memory>
 #include <span>
 #include <unordered_map>
 
 #include <glm/gtc/type_ptr.hpp>
 
-namespace game::model_loader {
+namespace zigzag::model_loader {
 namespace {
 
 using NodeIndex_t = std::unordered_map<std::string, int>;
@@ -174,13 +174,9 @@ anim::TextureData_t decodeImage(const unsigned char* bytes, int size) {
     return texture;
 }
 
-std::vector<unsigned char> readFile(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
-// Base color texture of the first mesh: embedded in the glb, or a file next to the model.
-anim::TextureData_t loadBaseColor(const aiScene* scene, const std::filesystem::path& modelPath) {
+// Base color texture of the first mesh: embedded in the glb, or a file relative to the model's asset path (read
+// through files.dll).
+anim::TextureData_t loadBaseColor(const aiScene* scene, const std::string& modelPath) {
     for (const aiMesh* mesh : std::span{scene->mMeshes, scene->mNumMeshes}) {
         aiString texturePath;
         const aiMaterial* material = scene->mMaterials[mesh->mMaterialIndex];
@@ -191,8 +187,15 @@ anim::TextureData_t loadBaseColor(const aiScene* scene, const std::filesystem::p
         if (const aiTexture* embedded = scene->GetEmbeddedTexture(texturePath.C_Str()); embedded != nullptr && embedded->mHeight == 0) {
             return decodeImage(reinterpret_cast<const unsigned char*>(embedded->pcData), static_cast<int>(embedded->mWidth));
         }
-        const auto bytes = readFile(modelPath.parent_path() / std::filesystem::path{texturePath.C_Str()}.filename());
-        return decodeImage(bytes.data(), static_cast<int>(bytes.size()));
+        const auto file = loader2d::resolvePath(modelPath, texturePath.C_Str());
+        if (!file) {
+            return {};
+        }
+        const ReadResult_t bytes = files::read(*file);
+        if (!bytes) {
+            return {};
+        }
+        return decodeImage(bytes->data(), static_cast<int>(bytes->size()));
     }
     return {};
 }
@@ -205,31 +208,36 @@ std::unique_ptr<Assimp::Importer> makeImporter() {
 
 constexpr unsigned kImportFlags = aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_JoinIdenticalVertices | aiProcess_LimitBoneWeights;
 
-bool isModelFile(const std::filesystem::path& path) {
-    const auto ext = path.extension().string();
-    return ext == ".glb";
+// The .glb files directly in an asset folder (through files.dll; none without it).
+std::vector<std::string> listModels(const std::string& folder) {
+    IFiles* fs = files::get();
+    return fs != nullptr ? fs->list(folder, "*.glb") : std::vector<std::string>{};
 }
 
-// Directory mode: character.* = mesh + skeleton, other model files = extra clips (clip name = file name).
-std::expected<anim::SkinnedModel_t, std::string> loadDirectory(const std::filesystem::path& dir) {
-    std::filesystem::path character;
-    std::vector<std::filesystem::path> clipFiles;
-    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-        if (!entry.is_regular_file() || !isModelFile(entry.path())) {
-            continue;
-        }
-        if (entry.path().stem() == "character") {
-            character = entry.path();
+// "models/hero/idle.glb" -> "idle".
+std::string stemOf(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    return name.substr(0, name.rfind('.'));
+}
+
+// Directory mode: character.glb = mesh + skeleton, other model files = extra clips (clip name = file name).
+std::expected<anim::SkinnedModel_t, std::string> loadDirectory(const std::string& dir, std::vector<std::string> models) {
+    std::string character;
+    std::vector<std::string> clipFiles;
+    for (std::string& file : models) {
+        if (stemOf(file) == "character") {
+            character = std::move(file);
         } else {
-            clipFiles.push_back(entry.path());
+            clipFiles.push_back(std::move(file));
         }
     }
     if (character.empty()) {
-        return std::unexpected("no character.fbx/glb in folder: " + dir.string());
+        return std::unexpected("no character.glb in folder: " + dir);
     }
     std::ranges::sort(clipFiles);
 
-    auto model = loadSkinned(character.string());
+    auto model = loadSkinned(character);
     if (!model) {
         return model;
     }
@@ -239,12 +247,12 @@ std::expected<anim::SkinnedModel_t, std::string> loadDirectory(const std::filesy
     }
     for (const auto& file : clipFiles) {
         const auto importer = makeImporter();
-        const aiScene* scene = importer->ReadFile(file.string(), kImportFlags);
-        if (scene == nullptr || scene->mNumAnimations == 0) {
-            return std::unexpected("could not read clip file: " + file.string());
+        const auto scene = readScene(*importer, file, kImportFlags);
+        if (!scene || (*scene)->mNumAnimations == 0) {
+            return std::unexpected("could not read clip file: " + file);
         }
-        anim::Clip_t clip = convertClip(scene->mAnimations[0], nodeIndex);
-        clip.name = file.stem().string();
+        anim::Clip_t clip = convertClip((*scene)->mAnimations[0], nodeIndex);
+        clip.name = stemOf(file);
         model->clips.push_back(std::move(clip));
     }
     return model;
@@ -253,14 +261,15 @@ std::expected<anim::SkinnedModel_t, std::string> loadDirectory(const std::filesy
 }  // namespace
 
 std::expected<anim::SkinnedModel_t, std::string> loadSkinned(const std::string& path) {
-    if (std::filesystem::is_directory(path)) {
-        return loadDirectory(path);
+    if (auto models = listModels(path); !models.empty()) {
+        return loadDirectory(path, std::move(models));
     }
     const auto importer = makeImporter();
-    const aiScene* scene = importer->ReadFile(path, kImportFlags);
-    if (scene == nullptr || scene->mRootNode == nullptr || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) != 0) {
-        return std::unexpected(importer->GetErrorString());
+    const auto read = readScene(*importer, path, kImportFlags);
+    if (!read) {
+        return std::unexpected(read.error());
     }
+    const aiScene* scene = *read;
 
     anim::SkinnedModel_t model;
     model.name = path;
@@ -282,4 +291,4 @@ std::expected<anim::SkinnedModel_t, std::string> loadSkinned(const std::string& 
     return model;
 }
 
-}  // namespace game::model_loader
+}  // namespace zigzag::model_loader

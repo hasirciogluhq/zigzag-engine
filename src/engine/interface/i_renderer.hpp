@@ -2,68 +2,58 @@
 
 #include "engine/interface/render_types.hpp"
 
-#include <cstdint>
+#include <span>
 
-#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
-namespace game {
+namespace zigzag {
 
 // ---------------------------------------------------------------------------
-// Renderer001: backend-independent renderer (the single renderer interface). Types are in interface/render_types.hpp.
+// Renderer001 (render.dll): the 3D frame. Types are in interface/render_types.hpp; docs/rendering.md.
 //
-// Order of use:
-//   initialize -> createMesh/createTexture/createMaterial (at load time; can also happen later)
-//   -> every frame: beginFrame -> setView -> setEnvironment/setPostProcess -> submit* / submitLight* -> endFrame
-//   -> shutdown
-// Called from a single thread. Draws/lights/debug lines are recorded until endFrame; endFrame draws all of them.
-// Invalid or destroyed handles are silently ignored (not drawn in submit).
+// It asks visibility.dll what to draw, materials.dll how, lighting.dll with what light, and hands the image to
+// postfx.dll. It owns meshes, views, pass order, sorting, batching / instancing and debug lines; no look, no policy.
+//
+// Order of use (main thread only):
+//   host: graphics, shaders (+ compiler), materials, lighting, postfx, visibility world, text -> initialize(...)
+//   -> createMesh (any time)
+//   -> every frame (after the host's files / threads / shaders / materials / postfx pumps, and after the game has
+//      called lighting->beginFrame() + submit(lights)):
+//      beginFrame -> setView (one or more) -> submit / submitText / submitDebugLine -> endFrame
+//   -> shutdown (before the modules it was given)
+// Everything is recorded until endFrame and drawn there. Invalid or stale handles are skipped quietly.
+// A draw whose material is not ready draws what IMaterials::prepare() returns (fallback / error); nothing waits.
 // ---------------------------------------------------------------------------
 class IRenderer {
 public:
     virtual ~IRenderer() = default;
 
     // --- lifecycle ---
+    // false: a required interface is missing or a GPU resource could not be made (lastError()).
     [[nodiscard]] virtual bool initialize(const RendererDesc_t& desc) = 0;
-    virtual void shutdown() = 0;
+    virtual void shutdown() = 0;  // frees what the renderer made; the modules it was given stay
     [[nodiscard]] virtual const char* lastError() const = 0;
     [[nodiscard]] virtual const RenderCaps_t& capabilities() const = 0;
 
-    // Can change at runtime: vsync, shadow quality/range, render scale.
-    virtual void applySettings(const RenderSettings_t& settings) = 0;
-    [[nodiscard]] virtual const RenderSettings_t& settings() const = 0;
-
-    // --- resources (an invalid handle return = error, see lastError()) ---
+    // --- meshes (an invalid handle = error, see lastError()) ---
     [[nodiscard]] virtual MeshHandle_t createMesh(const MeshDesc_t& desc) = 0;
     virtual void destroyMesh(MeshHandle_t mesh) = 0;
 
-    [[nodiscard]] virtual TextureHandle_t createTexture(const TextureDesc_t& desc) = 0;
-    virtual void destroyTexture(TextureHandle_t texture) = 0;
-
-    [[nodiscard]] virtual MaterialHandle_t createMaterial(const MaterialDesc_t& desc) = 0;
-    virtual void updateMaterial(MaterialHandle_t material, const MaterialDesc_t& desc) = 0;
-    virtual void destroyMaterial(MaterialHandle_t material) = 0;
-    // White, kLit, opaque. Cannot be deleted.
-    [[nodiscard]] virtual MaterialHandle_t defaultMaterial() const = 0;
-
     // --- frame ---
-    virtual void beginFrame(const FrameDesc_t& frame) = 0;
+    virtual void beginFrame(const FrameDesc_t& frame) = 0;  // drops the views and draws of the last frame
+    // Adds a view (at most kMaxViews per frame); views are drawn in the order they were set, each into its own
+    // rectangle of its target, every submitted draw in every view whose layer mask shows it.
     virtual void setView(const ViewDesc_t& view) = 0;
-    virtual void setEnvironment(const EnvironmentDesc_t& environment) = 0;
-    virtual void setPostProcess(const PostProcessDesc_t& post) = 0;
-
+    virtual void submit(std::span<const DrawItem_t> items) = 0;
     virtual void submit(const DrawItem_t& item) = 0;
-    virtual void submitLight(const LightDesc_t& light) = 0;
-    // Depth-tested world-space line (drawn over the HDR scene). color is a raw sRGB-like value.
+    virtual void submitText(const WorldText_t& text) = 0;
+    // Depth-tested world-space line, drawn in every view. colour: linear HDR.
     virtual void submitDebugLine(const glm::vec3& from, const glm::vec3& to, const glm::vec4& color) = 0;
 
-    // Overlay (Dear ImGui): the last step drawn onto the swapchain every frame after post-processing. Persistent; nullptr removes it.
-    // The renderer does not know what is drawn; it hands over the backend's command buffer (see RenderOverlayFn).
-    virtual void setOverlay(RenderOverlayFn overlay, void* user) = 0;
-    // The backend's native device (SDL_GPU: SDL_GPUDevice*); nullptr before initialize. For external backends (ImGui).
-    [[nodiscard]] virtual void* nativeDevice() const = 0;
-
+    // Draws every view. If the host already began a graphics frame (IGraphics::currentFrame()), the renderer draws
+    // into it and leaves it open (others draw on top, the host presents); otherwise it begins and ends the graphics
+    // frame itself when a view targets the swapchain, and submits off-screen work.
     virtual void endFrame() = 0;
 
     [[nodiscard]] virtual const RenderStats_t& stats() const = 0;
@@ -71,4 +61,4 @@ public:
 
 inline constexpr char kRendererInterface[] = "Renderer001";
 
-}  // namespace game
+}  // namespace zigzag

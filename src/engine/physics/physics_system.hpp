@@ -5,7 +5,7 @@
 
 #include <memory>
 
-namespace game {
+namespace zigzag {
 
 // Jolt Physics wrapper. Interface: IPhysics (Physics001).
 // The world is static (boxes); moving things are CharacterVirtual capsules.
@@ -33,4 +33,4 @@ private:
     std::unique_ptr<Impl_t> m_impl;
 };
 
-}  // namespace game
+}  // namespace zigzag

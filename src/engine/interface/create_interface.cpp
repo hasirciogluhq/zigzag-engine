@@ -3,7 +3,7 @@
 #include <cstring>
 #include <vector>
 
-namespace game {
+namespace zigzag {
 namespace {
 
 // These statics live as a separate copy in each DLL (the static lib is embedded in every module).
@@ -61,4 +61,4 @@ void registerModuleFactory(CreateInterfaceFn factory) {
   moduleFactories().push_back(factory);
 }
 
-} // namespace game
+} // namespace zigzag

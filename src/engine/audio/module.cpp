@@ -1,10 +1,10 @@
 #include "engine/audio/audio_system.hpp"
 #include "engine/interface/create_interface.hpp"
 
-namespace game {
+namespace zigzag {
 
-GAME_EXPOSE_INTERFACE(CAudioSystem, IAudio, kAudioInterface)
+ZIGZAG_EXPOSE_INTERFACE(CAudioSystem, IAudio, kAudioInterface)
 
-}  // namespace game
+}  // namespace zigzag
 
-GAME_EXPORT_MODULE()
+ZIGZAG_EXPORT_MODULE()

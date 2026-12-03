@@ -1,0 +1,6 @@
+{
+    "name": "test_green",
+    "base": "unlit",
+    "defaults": { "base_color": [0, 1, 0, 1] },
+    "state": { "blend": "alpha", "depth_write": false, "queue": "transparent", "cast_shadow": false }
+}
