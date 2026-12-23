@@ -22,7 +22,7 @@
 | FreeType, HarfBuzz, SheenBidi | `text` | |
 | Yoga | `gui` | flexbox layout |
 | Box2D | `physics2d` | v3 |
-| nlohmann_json | `materials`, `assets`, `gui` | material files, atlases and tilemaps, screen files |
+| nlohmann_json | `materials`, `assets`, `gui`, `map` | material files, atlases and tilemaps, screen files, maps |
 | zstd, LZ4, Brotli, zlib | `compression` | zlib is the system one |
 | GoogleTest (`gtest`) | tests only | |
 

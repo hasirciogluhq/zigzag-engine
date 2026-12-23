@@ -41,7 +41,7 @@ src/engine/          interface/ (static lib: registry + all i_*.hpp), core/ (cor
                      host/ (static lib for executables: services, module loading, wiring),
                      engine/ (engine.dll: the runtime, both ends of a session),
                      log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/
-                     replication/ crypto/ secrets/ compression/ animation/ world/ visibility/
+                     replication/ crypto/ secrets/ compression/ animation/ world/ map/ visibility/
                      graphics/ shadercompiler/ shaders/ materials/ lighting/ postfx/ render/ render2d/ draw2d/ text/
                      gui/ debugui/ (one DLL each)
 src/tests/           unit/ (no module loaded), e2e/ (loads the real DLLs through their interfaces)

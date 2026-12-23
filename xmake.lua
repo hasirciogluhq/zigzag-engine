@@ -35,7 +35,7 @@ add_requires("harfbuzz", {configs = {freetype = true}})
 add_requires("yoga")
 -- 2D physics (physics2d.dll).
 add_requires("box2d")
--- JSON (assets.dll: atlases, tilemaps).
+-- JSON (assets.dll: atlases, tilemaps; materials.dll, gui.dll, map.dll: their files).
 add_requires("nlohmann_json")
 -- Tests (src/tests): unit + end-to-end. `main = true` gives unit_tests its main(); e2e_tests has its own.
 add_requires("gtest", {configs = {main = true}})
@@ -368,6 +368,8 @@ engine_module("debugui", {"interface"}, {"imgui", "libsdl3", "glm"})
 engine_module("render2d", {"interface", "core"}, {"glm"})
 -- 2D physics (Box2D). Interface: Physics2DFactory001.
 engine_module("physics2d", {"interface"}, {"box2d", "glm"})
+-- Maps as data: entities, properties and chunks, JSON and binary files. Interface: Map001.
+engine_module("map", {"interface"}, {"glm", "nlohmann_json"})
 
 -- Physics / collision (Jolt). Interface: Physics001.
 target("physics")
@@ -409,7 +411,7 @@ target("e2e_tests")
     add_deps("log", "network", "platform", "render", "particles", "assets", "audio", "physics", "vars", "replication", "engine",
              "crypto", "secrets", "threads", "files", "compression", "animation", "world", "visibility",
              "graphics", "shadercompiler", "shaders", "text", "draw2d", "materials", "lighting", "postfx", "gui", "debugui",
-             "physics2d", "render2d", {inherit = false})
+             "physics2d", "render2d", "map", {inherit = false})
     add_files("src/tests/e2e/*.cpp")
     -- libsdl3: platform_test.cpp and debugui_test.cpp post the events a keyboard, mouse or touch screen would send.
     -- imgui: debugui_test.cpp calls ImGui directly on debugui's context.

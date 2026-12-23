@@ -17,7 +17,7 @@ src/
     host/            `host` static lib for executables: services, modules by name, wiring (host.md)
     engine/          engine.dll: the runtime (EngineFactory001: IEngineToServer, IEngineToClient)
     log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/ replication/
-    crypto/ secrets/ compression/ animation/ world/ visibility/
+    crypto/ secrets/ compression/ animation/ world/ map/ visibility/
     graphics/ shadercompiler/ shaders/ materials/ lighting/ postfx/ render/ render2d/ draw2d/ text/ gui/ debugui/
                      each one its own DLL behind an interface
   tests/
@@ -48,6 +48,7 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 | `compression` | shared | `Compression001` | zstd, LZ4, gzip, zlib, Brotli. See [compression.md](compression.md) |
 | `animation` | shared | `Animation001` | Sampling, blending, animators, graphs, root motion, IK, 2D frame clips. See [animation.md](animation.md) |
 | `world` | shared | `WorldFactory001` | Entities, transform hierarchy, pawn / controller. See [world.md](world.md) |
+| `map` | shared | `Map001` | Maps as data: entities, properties, chunks, JSON and binary files. Optional. See [map.md](map.md) |
 | `visibility` | shared | `VisibilityFactory001` | Culling and spatial queries, no GPU. See [visibility.md](visibility.md) |
 | `log` | shared | `Log001` | spdlog: async, rotating file + colored console. See [logging.md](logging.md) |
 | `platform` | shared | `Platform001` | SDL3: window, displays, events, input devices, clipboard, system. See [platform.md](platform.md) |

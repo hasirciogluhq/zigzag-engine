@@ -24,6 +24,7 @@
 | [files.md](files.md) | `files.dll`: mounts, reading, writing, file watching |
 | [compression.md](compression.md) | `compression.dll`: zstd, LZ4, gzip, zlib, Brotli |
 | [world.md](world.md) | `world.dll`: entities, transform hierarchy, pawn / controller |
+| [map.md](map.md) | `map.dll`: maps as data (entities, properties, chunks), JSON and binary files, validation, spawning |
 | [visibility.md](visibility.md) | `visibility.dll`: culling and spatial queries |
 | [threads.md](threads.md) | `threads.dll`: the shared worker pool, main-thread queue, named threads, locks |
 | [security.md](security.md) | `crypto.dll`, `secrets.dll`, encrypted connections |

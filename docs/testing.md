@@ -46,6 +46,7 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 | `compression_test.cpp` | `Compression` | Every codec: round trips, corrupt input, output limit, format detection, streams, dictionaries |
 | `animation_test.cpp` | `Animation` | Pose math on a hand-built model, animators, layers and masks, graphs, root motion, events, IK, 2D frame clips |
 | `world_test.cpp` | `World` | Entities and stale handles, hierarchy, names and tags, pawn / controller (possess, take over, view target), events |
+| `map_test.cpp` | `Map` | Ids, class queries, properties, round trips in both formats, damaged files, validation, files and async loading, spawning |
 | `visibility_test.cpp` | `Visibility` | Frustum, distance, layers, LOD, occlusion, queries, compared against brute force |
 | `vars_test.cpp` | `Vars` | Types, ranges, layers, commit, callbacks, flags, console, profiles, files, launch arguments, replication |
 | `replication_test.cpp` | `Replication`, `Prediction` | Delta, lost packets, removal, relevance, send interval, budget, interpolation, extrapolation, clock; predict / reconcile |

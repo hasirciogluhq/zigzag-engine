@@ -38,6 +38,7 @@ Everything is under [docs/](docs/README.md):
 | [Files](docs/files.md) | Mounts, reading, writing, file watching |
 | [Compression](docs/compression.md) | zstd, LZ4, gzip, zlib, Brotli |
 | [World](docs/world.md) | Entities, transform hierarchy, pawn / controller |
+| [Maps](docs/map.md) | Maps as data: entities, properties, chunks, JSON and binary files, spawning |
 | [Visibility](docs/visibility.md) | Culling and spatial queries |
 | [Physics](docs/physics.md) | Characters, static world, ray tests |
 | [Animation](docs/animation.md) | Skinned models and pose math |
