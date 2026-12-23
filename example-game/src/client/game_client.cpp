@@ -141,7 +141,7 @@ void CGameClient::stop() {
     }
     m_propVisuals.clear();
     if (m_physics != nullptr) {
-        m_physics->shutdown();
+        m_desc.physics->destroyWorld(m_physics);
         m_physics = nullptr;
     }
 }
@@ -258,13 +258,13 @@ void CGameClient::syncMap() {
     }
     m_mapName = map;
     if (m_physics != nullptr) {
-        m_physics->shutdown();
+        m_desc.physics->destroyWorld(m_physics);
     }
-    m_physics = m_desc.physics->createWorld();
+    m_physics = m_desc.physics->createWorld({.vars = m_vars});
     m_body = 0;
-    if (m_physics->initialize()) {
+    if (m_physics != nullptr) {
         level::buildPhysics(*m_physics, mapFromName(map));
-        m_body = m_physics->createCharacter(glm::vec3{0.0f, 1.0f, 0.0f});
+        m_body = m_physics->createCharacter({.position = {0.0f, 1.0f, 0.0f}, .radius = kCharacterRadius, .height = kCharacterHeight});
     } else {
         ZIGZAG_LOG_ERROR("client", "prediction physics could not start");
     }

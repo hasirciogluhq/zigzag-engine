@@ -62,7 +62,7 @@ CGameServer::Entity CGameServer::spawnPawn(const glm::vec3& position) {
     m_world->makePawn(entity);
     Pawn_t& pawn = m_pawns[entity];
     pawn.move.position = position;
-    pawn.body = m_physics->createCharacter(position);
+    pawn.body = m_physics->createCharacter({.position = position, .radius = kCharacterRadius, .height = kCharacterHeight, .userData = entity});
     pawn.spawnedAt = m_session->time();
     pawn.yaw = yawToward(position, glm::vec3{0.0f});  // facing the middle of the map
     return entity;
@@ -73,7 +73,7 @@ void CGameServer::destroyPawn(Entity entity) {
     if (found == m_pawns.end()) {
         return;
     }
-    m_physics->destroyCharacter(found->second.body);
+    m_physics->destroyCharacters({&found->second.body, 1});
     m_session->removeEntity(entity);
     m_world->destroy(entity, zigzag::EDestroyChildren::kDestroy);  // also ends possession and spectating of it
     m_pawns.erase(found);
@@ -218,7 +218,8 @@ void CGameServer::runProjectiles() {
         float nearest = distance;
         bool hit = false;
         Entity hitPawn = zigzag::kInvalidEntity;
-        if (const zigzag::RayHit_t world = m_physics->raycast(projectile.position, direction, distance); world.hit) {
+        if (const zigzag::RayHit_t world = m_physics->raycast({.origin = projectile.position, .direction = direction, .maxDistance = distance});
+            world.hit) {
             nearest = world.distance;
             hit = true;
         }
@@ -226,8 +227,8 @@ void CGameServer::runProjectiles() {
             if (pawnEntity == projectile.ownerPawn) {
                 continue;
             }
-            const auto at = zigzag::rayCapsule(projectile.position, direction, nearest, pawn.move.position, zigzag::kCharacterRadius,
-                                               zigzag::kCharacterHeight);
+            const auto at =
+                zigzag::rayCapsule(projectile.position, direction, nearest, pawn.move.position, kCharacterRadius, kCharacterHeight);
             if (at) {
                 nearest = *at;
                 hit = true;

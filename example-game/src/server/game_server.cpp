@@ -75,8 +75,8 @@ bool CGameServer::start(const ServerDesc_t& desc) {
     }
 
     m_world = desc.worlds->createWorld();
-    m_physics = desc.physics->createWorld();
-    if (!m_physics->initialize()) {
+    m_physics = desc.physics->createWorld({.vars = m_vars});
+    if (m_physics == nullptr) {
         ZIGZAG_LOG_ERROR("server", "physics could not start");
         return false;
     }
@@ -99,7 +99,7 @@ void CGameServer::stop() {
         m_session->stop();
     }
     if (m_physics != nullptr) {
-        m_physics->shutdown();
+        m_desc.physics->destroyWorld(m_physics);
         m_physics = nullptr;
     }
     if (m_world != nullptr) {

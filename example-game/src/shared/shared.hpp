@@ -24,6 +24,10 @@ struct Box_t {
     glm::vec4 color{1.0f};  // sRGB
 };
 
+// A character's capsule, feet to top: physics, hit tests and drawing use the same size.
+inline constexpr float kCharacterRadius = 0.3f;
+inline constexpr float kCharacterHeight = 1.8f;
+
 namespace level {
 
 inline constexpr float kGroundHalfExtent = 40.0f;

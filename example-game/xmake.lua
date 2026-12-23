@@ -50,11 +50,11 @@ target("game_client")
 -- The player's executable: single player (server inside, loopback), listen server, or a client of another server.
 target("game")
     game_binary({server_modules, client_modules})
-    add_deps("game_client", "game_server")
-    add_files("src/host/engine_host.cpp", "src/host/game_main.cpp")
+    add_deps("game_client", "game_server", "host")
+    add_files("src/host/launch.cpp","src/host/game_main.cpp")
 
 -- The server alone: no window, no GPU.
 target("dedicated_server")
     game_binary({server_modules})
-    add_deps("game_server")
-    add_files("src/host/engine_host.cpp", "src/host/server_main.cpp")
+    add_deps("game_server", "host")
+    add_files("src/host/launch.cpp","src/host/server_main.cpp")

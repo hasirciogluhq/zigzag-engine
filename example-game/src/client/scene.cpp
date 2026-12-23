@@ -14,8 +14,6 @@
 namespace game {
 namespace {
 
-constexpr float kCharacterHeight = 1.8f;
-
 struct Extent_t {
     glm::vec3 low{std::numeric_limits<float>::max()};
     glm::vec3 high{std::numeric_limits<float>::lowest()};

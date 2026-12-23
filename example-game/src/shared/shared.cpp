@@ -44,10 +44,12 @@ std::span<const Box_t> boxes(EMap map) {
 }
 
 void buildPhysics(zigzag::IPhysics& physics, EMap map) {
-    physics.addStaticBox({0.0f, -0.5f, 0.0f}, {kGroundHalfExtent, 0.5f, kGroundHalfExtent});
+    std::vector<zigzag::BodyDesc_t> bodies{{.halfExtents = {kGroundHalfExtent, 0.5f, kGroundHalfExtent}, .position = {0.0f, -0.5f, 0.0f}}};
     for (const Box_t& box : boxes(map)) {
-        physics.addStaticBox(box.center, box.halfExtents);
+        bodies.push_back({.halfExtents = box.halfExtents, .position = box.center});
     }
+    std::vector<zigzag::BodyHandle_t> handles(bodies.size());  // not kept: the level lives as long as its world
+    physics.createBodies(bodies, handles);
 }
 
 glm::vec3 spawnPoint(uint32_t index) {
@@ -262,7 +264,8 @@ void step(zigzag::IPhysics* physics, zigzag::CharacterHandle_t body, MoveState_t
     const bool falling = state.velocity.y < -1.0f;  // a real fall, not a one-tick loss of contact on an edge
 
     if (physics != nullptr && body != 0) {
-        physics->setCharacterPosition(body, state.position);
+        const zigzag::CharacterState_t start{.character = body, .position = state.position, .velocity = state.velocity};
+        physics->writeCharacters({&start, 1});
         const zigzag::CharacterResult_t result = physics->moveCharacter(body, state.velocity, dt);
         state.position = result.position;
         state.onGround = result.onGround ? 1 : 0;

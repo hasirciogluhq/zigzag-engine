@@ -31,7 +31,7 @@
 
 namespace game {
 
-// What the host hands the client: engine modules, already initialized and wired (host/engine_host.cpp).
+// What the host hands the client: engine modules, already initialized and wired (host/game_main.cpp).
 struct ClientDesc_t {
     zigzag::IPlatform* platform = nullptr;
     zigzag::IGraphics* graphics = nullptr;

@@ -1,5 +1,5 @@
 // dedicated_server: the game's server alone, on sockets. No window, no GPU: none of the drawing modules is loaded.
-#include "host/engine_host.hpp"
+#include "host/launch.hpp"
 #include "server/game_server.hpp"
 
 #include <atomic>
@@ -22,8 +22,10 @@ int main(int argc, char** argv) {
     if (!args) {
         return 1;
     }
-    game::CEngineHost host;
-    host.start(argv[0], "dedicated_server", args->options.log);
+    zigzag::CHost host;
+    if (!host.start(game::hostDesc(argv[0], "dedicated_server", args->options.log))) {
+        host.exit(1);
+    }
 
     auto* engine = host.get<zigzag::IEngineFactory>("engine", zigzag::kEngineFactoryInterface);
     auto* networks = host.get<zigzag::INetworkFactory>("network", zigzag::kNetworkFactoryInterface);
@@ -42,7 +44,8 @@ int main(int argc, char** argv) {
 
     const float tick = zigzag::tickDeltaFor(args->options.tickRate);
     game::CGameServer server;
-    if (!server.start({.engine = engine, .network = networks->createNetwork(), .vars = vars, .replication = replication,
+    const zigzag::SessionNetworks_t ends = zigzag::createSessionNetworks(*networks, zigzag::ESessionMode::kDedicated);
+    if (!server.start({.engine = engine, .network = ends.server, .vars = vars, .replication = replication,
                        .physics = physics, .worlds = worlds, .tickSeconds = tick, .port = args->options.port})) {
         host.exit(1);
     }

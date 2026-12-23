@@ -15,7 +15,7 @@ xmake.lua          game_shared, game_server, game_client (static libs), game, de
 src/shared/        protocol.hpp (inputs, records, messages), shared.{hpp,cpp} (maps, movement, shared variables)
 src/server/        game_server.{hpp,cpp} (session events, commands, publishing), server_rules.cpp (the simulation)
 src/client/        game_client.{hpp,cpp} (session, input, prediction, camera), scene.cpp (3D frame), ui.cpp (HUD, menus)
-src/host/          engine_host.{hpp,cpp} (log, threads, files, module loading), game_main.cpp, server_main.cpp
+src/host/          launch.{hpp,cpp} (command line), game_main.cpp, server_main.cpp; both use the engine's `host` library (`../docs/host.md`)
 assets/            config/, models/
 ```
 
