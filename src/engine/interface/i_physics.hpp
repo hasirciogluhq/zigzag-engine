@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -36,15 +37,31 @@ enum class EBodyType : uint8_t {
     kKinematic,  // moves with the velocity it is given; nothing pushes it
     kDynamic,
 };
-enum class EBodyShape : uint8_t { kBox, kSphere, kCapsule };
+enum class EBodyShape : uint8_t { kBox, kSphere, kCapsule, kHeightField };
 
-// The shape is centred on the position. Two things collide when (a.layer & b.mask) != 0 and (b.layer & a.mask) != 0.
+// A height with this value is a hole: nothing collides with the triangles that use the sample.
+inline constexpr float kHeightFieldHole = std::numeric_limits<float>::max();
+inline constexpr uint32_t kMaxHeightFieldSamples = 4096;  // per side
+
+// Terrain: a grid of heights, a surface without thickness (nothing is "inside" it). Static bodies only, no sensors.
+// Sample (x, z) is heights[z * samplesX + x] and lies at (x * spacing, height, z * spacing) from the body's position,
+// turned by its rotation: sample (0, 0) is at the position, a row runs along +x, the next row is further along +z.
+// Each cell is two triangles that meet on the line from sample (x, z) to sample (x + 1, z + 1).
+struct HeightField_t {
+    uint32_t samplesX = 0;  // 2..kMaxHeightFieldSamples; samplesZ may differ
+    uint32_t samplesZ = 0;
+    float spacing = 1.0f;            // between neighbouring samples, along x and z
+    std::span<const float> heights;  // samplesX * samplesZ; copied when the body is created
+};
+
+// The shape is centred on the position (kHeightField: see HeightField_t). Two things collide when (a.layer & b.mask) != 0 and (b.layer & a.mask) != 0.
 struct BodyDesc_t {
     EBodyType type = EBodyType::kStatic;
     EBodyShape shape = EBodyShape::kBox;
     glm::vec3 halfExtents{0.5f};  // kBox
     float radius = 0.5f;          // kSphere, kCapsule
     float height = 2.0f;          // kCapsule: along y, end to end, at least 2 * radius
+    HeightField_t heightField;    // kHeightField
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};  // w, x, y, z
     glm::vec3 linearVelocity{0.0f};
@@ -95,6 +112,7 @@ struct CharacterDesc_t {
     float radius = 0.3f;
     float height = 1.8f;          // feet to top, at least 2 * radius
     float maxSlope = 0.8726646f;  // radians (50 degrees): steeper ground is a wall
+    float maxStep = 0.0f;         // metres: walks up steps this high when on the ground; 0: a step is a wall
     uint32_t layer = 1;
     uint32_t mask = kPhysicsAllLayers;
     uint64_t userData = 0;  // read back with characterUserData()
@@ -139,7 +157,7 @@ struct RayHit_t {
     bool hit = false;
     float distance = 0.0f;  // 0 when the ray starts inside the body
     glm::vec3 point{0.0f};
-    glm::vec3 normal{0.0f};
+    glm::vec3 normal{0.0f};  // of a height field: its upper side, also when the ray comes from below
     BodyHandle_t body = 0;
 };
 
@@ -188,7 +206,8 @@ public:
     virtual ~IPhysics() = default;
 
     // --- bodies ---
-    // out[i] = 0: bad description (size, density, a number that is not finite) or the world is full.
+    // out[i] = 0: bad description (size, density, a height field that is not static or whose heights do not fit its
+    // size, a number that is not finite) or the world is full.
     virtual void createBodies(std::span<const BodyDesc_t> descs, std::span<BodyHandle_t> out) = 0;
     // Wakes what touched them.
     virtual void destroyBodies(std::span<const BodyHandle_t> bodies) = 0;

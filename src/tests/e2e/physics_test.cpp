@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <glm/geometric.hpp>
+#include <glm/vec2.hpp>
 #include <gtest/gtest.h>
 
 namespace {
@@ -266,7 +267,192 @@ TEST_F(Physics, DestroyingTheSupportWakesWhatSleptOnIt) {
     EXPECT_NEAR(stateOf(*physics, box).position.y, 0.5f, 0.03f);
 }
 
-// ---- layers ----
+// ---- height fields ----
+
+// 9 samples along x, 5 along z, 2 m apart, far above the map: x = 100..116, z = 50..58, base height 20.
+constexpr glm::vec3 kFieldCorner{100.0f, 20.0f, 50.0f};
+constexpr uint32_t kFieldX = 9;
+constexpr uint32_t kFieldZ = 5;
+
+std::vector<float> flatHeights() { return std::vector<float>(kFieldX * kFieldZ, 0.0f); }
+
+BodyDesc_t heightField(std::span<const float> heights) {
+    return {.shape = EBodyShape::kHeightField,
+            .heightField = {.samplesX = kFieldX, .samplesZ = kFieldZ, .spacing = 2.0f, .heights = heights},
+            .position = kFieldCorner};
+}
+
+// Straight down onto the field at an offset from its corner.
+RayHit_t probe(const IPhysics& physics, float x, float z) {
+    return physics.raycast({.origin = kFieldCorner + glm::vec3{x, 10.0f, z}, .direction = {0.0f, -1.0f, 0.0f}, .maxDistance = 15.0f});
+}
+
+TEST_F(Physics, HeightFieldSamplesLieWhereTheInterfaceSays) {
+    std::vector<float> heights(kFieldX * kFieldZ);
+    for (uint32_t z = 0; z < kFieldZ; ++z) {
+        for (uint32_t x = 0; x < kFieldX; ++x) {
+            heights[z * kFieldX + x] = 0.3f * static_cast<float>(x) - 0.7f * static_cast<float>(z);
+        }
+    }
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    ASSERT_NE(field, 0u);
+    std::ranges::fill(heights, 5.0f);  // the body has its own copy
+    for (const glm::vec2 at : {glm::vec2{0.1f, 0.1f}, glm::vec2{15.9f, 0.1f}, glm::vec2{0.1f, 7.9f}, glm::vec2{15.9f, 7.9f}, glm::vec2{7.3f, 4.6f}}) {
+        const RayHit_t hit = probe(*physics, at.x, at.y);
+        EXPECT_EQ(hit.body, field);
+        EXPECT_NEAR(hit.point.y - kFieldCorner.y, 0.15f * at.x - 0.35f * at.y, 0.002f);
+        EXPECT_LT(glm::length(hit.normal - glm::normalize(glm::vec3{-0.15f, 1.0f, 0.35f})), 0.01f);
+    }
+    // Nothing outside, also where the grid was padded to a square.
+    for (const glm::vec2 at : {glm::vec2{-0.1f, 4.0f}, glm::vec2{16.1f, 4.0f}, glm::vec2{8.0f, -0.1f}, glm::vec2{8.0f, 8.1f}, glm::vec2{8.0f, 14.0f}}) {
+        EXPECT_FALSE(probe(*physics, at.x, at.y).hit);
+    }
+}
+
+TEST_F(Physics, HeightFieldMayBeLongerAlongZAndAsSmallAsOneCell) {
+    std::vector<float> heights(2 * 7, 0.0f);
+    BodyDesc_t desc = heightField(heights);
+    desc.heightField.samplesX = 2;
+    desc.heightField.samplesZ = 7;
+    const BodyHandle_t strip = physics->createBody(desc);
+    ASSERT_NE(strip, 0u);
+    EXPECT_TRUE(probe(*physics, 1.9f, 11.9f).hit);
+    EXPECT_FALSE(probe(*physics, 2.1f, 11.9f).hit);
+    physics->destroyBodies({&strip, 1});
+    EXPECT_FALSE(probe(*physics, 1.9f, 11.9f).hit);
+
+    // One corner up: the cell folds along the line from (0, 0) to (1, 1), so the other triangle stays flat.
+    const std::array cell{0.0f, 1.0f, 0.0f, 0.0f};
+    desc.heightField = {.samplesX = 2, .samplesZ = 2, .spacing = 2.0f, .heights = cell};
+    ASSERT_NE(physics->createBody(desc), 0u);
+    EXPECT_NEAR(probe(*physics, 1.5f, 0.5f).point.y - kFieldCorner.y, 0.5f, 0.002f);
+    EXPECT_NEAR(probe(*physics, 0.5f, 1.5f).point.y - kFieldCorner.y, 0.0f, 0.002f);
+}
+
+TEST_F(Physics, HeightFieldTurnsWithItsBody) {
+    const std::vector<float> heights = flatHeights();
+    BodyDesc_t desc = heightField(heights);
+    desc.rotation = {0.70710678f, 0.0f, 0.70710678f, 0.0f};  // 90 degrees around y: +x becomes -z, +z becomes +x
+    ASSERT_NE(physics->createBody(desc), 0u);
+    EXPECT_TRUE(probe(*physics, 7.0f, -15.0f).hit);
+    EXPECT_FALSE(probe(*physics, 7.0f, 1.0f).hit);
+}
+
+TEST_F(Physics, BadHeightFieldsAreRefused) {
+    std::vector<float> heights = flatHeights();
+    const BodyDesc_t good = heightField(heights);
+    BodyDesc_t moving = good;
+    moving.type = EBodyType::kDynamic;
+    BodyDesc_t kinematic = good;
+    kinematic.type = EBodyType::kKinematic;
+    BodyDesc_t sensor = good;
+    sensor.sensor = true;
+    BodyDesc_t tooFew = good;
+    tooFew.heightField.heights = good.heightField.heights.first(heights.size() - 1);
+    BodyDesc_t line = good;
+    line.heightField.samplesX = 1;
+    line.heightField.heights = good.heightField.heights.first(kFieldZ);
+    BodyDesc_t noSpacing = good;
+    noSpacing.heightField.spacing = 0.0f;
+    const std::vector<float> many((kMaxHeightFieldSamples + 1) * 2, 0.0f);
+    BodyDesc_t tooLong = good;
+    tooLong.heightField = {.samplesX = kMaxHeightFieldSamples + 1, .samplesZ = 2, .heights = many};
+    BodyDesc_t empty = good;
+    empty.heightField = {};
+    for (const BodyDesc_t& bad : {moving, kinematic, sensor, tooFew, line, noSpacing, tooLong, empty}) {
+        EXPECT_EQ(physics->createBody(bad), 0u);
+    }
+    heights[7] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(physics->createBody(good), 0u);
+    heights[7] = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(physics->createBody(good), 0u);
+    heights[7] = 0.0f;
+    EXPECT_NE(physics->createBody(good), 0u);
+}
+
+TEST_F(Physics, HeightFieldHolesDoNotCollide) {
+    std::vector<float> heights = flatHeights();
+    heights[2 * kFieldX + 4] = kHeightFieldHole;  // at (8, 4): opens the triangles around it
+    ASSERT_NE(physics->createBody(heightField(heights)), 0u);
+    EXPECT_FALSE(probe(*physics, 8.2f, 4.1f).hit);
+    EXPECT_NEAR(probe(*physics, 2.0f, 2.0f).point.y, kFieldCorner.y, 0.001f);
+
+    std::array descs{dynamicBox(kFieldCorner + glm::vec3{8.0f, 1.0f, 4.0f}), dynamicBox(kFieldCorner + glm::vec3{3.0f, 1.0f, 4.0f})};
+    std::array<BodyHandle_t, 2> bodies{};
+    physics->createBodies(descs, bodies);
+    steps(*physics, 64);
+    EXPECT_LT(stateOf(*physics, bodies[0]).position.y, kFieldCorner.y - 1.0f);
+    EXPECT_NEAR(stateOf(*physics, bodies[1]).position.y, kFieldCorner.y + 0.5f, 0.03f);
+
+    std::ranges::fill(heights, kHeightFieldHole);  // nothing but a hole is a valid, empty field
+    BodyDesc_t nothing = heightField(heights);
+    nothing.position.x += 100.0f;
+    EXPECT_NE(physics->createBody(nothing), 0u);
+    steps(*physics, 2);
+}
+
+TEST_F(Physics, BodiesOfEveryShapeRestOnAHeightField) {
+    const std::vector<float> heights = flatHeights();
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    std::array descs{dynamicBox(kFieldCorner + glm::vec3{3.0f, 2.0f, 4.0f}), dynamicBox(kFieldCorner + glm::vec3{8.0f, 2.0f, 4.0f}),
+                     dynamicBox(kFieldCorner + glm::vec3{13.0f, 2.0f, 4.0f})};
+    descs[1].shape = EBodyShape::kSphere;
+    descs[2].shape = EBodyShape::kCapsule;
+    descs[2].height = 1.0f;  // a sphere
+    std::array<BodyHandle_t, 3> bodies{};
+    physics->createBodies(descs, bodies);
+    steps(*physics, 64 * 4);
+    for (const BodyHandle_t body : bodies) {
+        EXPECT_NEAR(stateOf(*physics, body).position.y, kFieldCorner.y + 0.5f, 0.03f);
+        EXPECT_FALSE(stateOf(*physics, body).awake);
+    }
+    PhysicsEvents_t events;
+    physics->takeEvents(events);
+    ASSERT_EQ(events.contactBegins.size(), 3u);  // one per pair, not per triangle
+    EXPECT_EQ(events.contactBegins[0].bodyA, field);
+}
+
+TEST_F(Physics, OverlapsAndRaysMeetAHeightFieldFromBothSides) {
+    const std::vector<float> heights = flatHeights();
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    std::vector<BodyHandle_t> found;
+    for (const float y : {0.4f, -0.4f}) {
+        physics->overlapSphere(kFieldCorner + glm::vec3{5.0f, y, 3.0f}, 0.5f, kPhysicsAllLayers, found);
+        EXPECT_EQ(found, std::vector{field}) << y;
+        physics->overlapBox(kFieldCorner + glm::vec3{5.0f, y, 3.0f}, glm::vec3{0.5f}, {1.0f, 0.0f, 0.0f, 0.0f}, kPhysicsAllLayers, found);
+        EXPECT_EQ(found, std::vector{field}) << y;
+        physics->overlapSphere(kFieldCorner + glm::vec3{5.0f, 2.0f * y, 3.0f}, 0.5f, kPhysicsAllLayers, found);
+        EXPECT_TRUE(found.empty()) << y;
+    }
+    physics->overlapSphere(kFieldCorner + glm::vec3{5.0f, 0.0f, 3.0f}, 0.5f, 2, found);
+    EXPECT_TRUE(found.empty());  // the mask counts
+    const RayHit_t below = physics->raycast({.origin = kFieldCorner + glm::vec3{5.0f, -3.0f, 3.0f}, .direction = {0.0f, 1.0f, 0.0f}});
+    EXPECT_EQ(below.body, field);
+    EXPECT_NEAR(below.distance, 3.0f, 0.001f);
+    EXPECT_NEAR(below.normal.y, 1.0f, 0.001f);
+}
+
+TEST_F(Physics, CharacterWalksOverAHeightField) {
+    std::vector<float> heights(kFieldX * kFieldZ);
+    for (std::size_t i = 0; i < heights.size(); ++i) {
+        heights[i] = static_cast<float>(i % kFieldX);  // rises 1 m every 2 m along x
+    }
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    const CharacterHandle_t character = physics->createCharacter({.position = kFieldCorner + glm::vec3{2.0f, 2.0f, 4.0f}});
+    const CharacterResult_t landed = move(character, kFall, 0.5f);
+    EXPECT_TRUE(landed.onGround);
+    EXPECT_EQ(landed.groundBody, field);
+    EXPECT_NEAR(landed.groundNormal.y, 0.894f, 0.01f);
+    const CharacterResult_t up = move(character, {4.0f, -1.0f, 0.0f}, 2.0f);
+    EXPECT_TRUE(up.onGround);
+    EXPECT_GT(up.position.x, kFieldCorner.x + 6.0f);
+    // A round bottom on a slope: the feet are a little above the surface.
+    EXPECT_NEAR(up.position.y - kFieldCorner.y, 0.5f * (up.position.x - kFieldCorner.x), 0.1f);
+
+    const CharacterHandle_t slipper = physics->createCharacter({.position = kFieldCorner + glm::vec3{8.0f, 4.1f, 4.0f}, .maxSlope = 0.35f});
+    EXPECT_FALSE(move(slipper, kFall, 0.25f).onGround);
+}
+
 
 TEST_F(Physics, LayersAndMasksDecideWhichBodiesMeet) {
     // A high bit: the whole 32 bits count. The map is on layer 1.
@@ -364,6 +550,41 @@ TEST_F(Physics, MaxSlopeDecidesWhatIsGround) {
     EXPECT_TRUE(climbed.onGround);
     EXPECT_NEAR(climbed.groundNormal.y, 0.866f, 0.01f);
     EXPECT_FALSE(slipperStood);
+}
+
+TEST_F(Physics, MaxStepDecidesWhichStepsAreWalkedUp) {
+    ASSERT_NE(physics->createBody(staticBox({5.0f, 0.15f, 10.0f}, {3.0f, 0.15f, 1.5f})), 0u);  // 0.3 m high from x = 2
+    ASSERT_NE(physics->createBody(staticBox({5.0f, 0.3f, 15.0f}, {3.0f, 0.3f, 1.5f})), 0u);    // 0.6 m
+    const auto walk = [this](float z, float maxStep, const glm::vec3& velocity = {3.0f, -1.0f, 0.0f}) {
+        const CharacterHandle_t character = physics->createCharacter({.position = {0.0f, 0.0f, z}, .maxStep = maxStep});
+        std::ignore = move(character, kFall, 0.25f);
+        return move(character, velocity, 1.5f);
+    };
+    EXPECT_NEAR(walk(10.0f, 0.4f, {3.0f, 0.0f, 0.0f}).position.y, 0.3f, 0.05f);   // without any fall
+    EXPECT_NEAR(walk(8.6f, 0.4f, {2.0f, -1.0f, 1.5f}).position.y, 0.3f, 0.05f);   // at an angle
+    EXPECT_NEAR(walk(10.0f, 0.4f, {0.5f, -1.0f, 0.0f}).position.y, 0.0f, 0.05f);  // did not get there
+    // Too high: the round bottom rolls over 0.1 m more by itself, not over 0.15 m.
+    EXPECT_NEAR(walk(10.0f, 0.15f).position.x, 2.0f - kRadius, 0.15f);
+    const CharacterResult_t climbed = walk(10.0f, 0.4f);
+    EXPECT_TRUE(climbed.onGround);
+    EXPECT_NEAR(climbed.position.x, 4.5f, 0.2f);  // hardly slowed down
+    EXPECT_NEAR(climbed.position.y, 0.3f, 0.05f);
+    EXPECT_NEAR(climbed.velocity.x, 3.0f, 0.01f);
+    EXPECT_NEAR(walk(10.0f, 0.0f).position.x, 2.0f - kRadius, 0.1f);  // the default: a wall
+    const CharacterResult_t tooHigh = walk(15.0f, 0.4f);
+    EXPECT_NEAR(tooHigh.position.x, 2.0f - kRadius, 0.1f);
+    EXPECT_NEAR(tooHigh.position.y, 0.0f, 0.05f);
+    EXPECT_EQ(physics->createCharacter({.maxStep = -0.1f}), 0u);
+    EXPECT_EQ(physics->createCharacter({.maxStep = std::numeric_limits<float>::infinity()}), 0u);
+}
+
+TEST_F(Physics, CharacterInTheAirDoesNotStepUp) {
+    ASSERT_NE(physics->createBody(staticBox({5.0f, 0.5f, 10.0f}, {3.0f, 0.5f, 1.5f})), 0u);  // 1 m high from x = 2
+    // The edge is within maxStep but above the round bottom, which would slide over it by itself.
+    const CharacterHandle_t character = physics->createCharacter({.position = {1.0f, 0.5f, 10.0f}, .maxStep = 0.6f});
+    const CharacterResult_t result = move(character, {3.0f, 0.0f, 0.0f}, 1.0f);
+    EXPECT_NEAR(result.position.x, 2.0f - kRadius, 0.1f);
+    EXPECT_NEAR(result.position.y, 0.5f, 0.05f);
 }
 
 TEST_F(Physics, CapsuleSizeIsPerCharacter) {
@@ -725,6 +946,62 @@ TEST_F(Physics, RestoreRefusesAnotherSetOfBodiesOrCharacters) {
     EXPECT_FALSE(physics->restoreState(saved));
 }
 
+TEST_F(Physics, RestoredStateRepeatsExactlyOnAHeightField) {
+    std::vector<float> heights(kFieldX * kFieldZ);
+    for (std::size_t i = 0; i < heights.size(); ++i) {
+        heights[i] = 0.4f * static_cast<float>((i * 7) % 5);
+    }
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    std::array<BodyHandle_t, 3> bodies{};
+    physics->createBodies(std::array{dynamicBox(kFieldCorner + glm::vec3{4.0f, 3.0f, 4.0f}), dynamicBox(kFieldCorner + glm::vec3{4.3f, 4.5f, 4.2f}),
+                                     dynamicBox(kFieldCorner + glm::vec3{8.0f, 3.0f, 4.0f})},
+                          bodies);
+    const CharacterHandle_t walker = physics->createCharacter({.position = kFieldCorner + glm::vec3{1.0f, 2.5f, 4.0f}, .maxStep = 0.3f});
+    const auto run = [&] {
+        for (int i = 0; i < 60; ++i) {
+            std::ignore = physics->moveCharacter(walker, {2.0f, -3.0f, 0.1f}, kDt);
+            physics->step(kDt);
+        }
+    };
+    run();
+    std::vector<std::byte> saved;
+    physics->saveState(saved);
+    run();
+    std::array<BodyState_t, 3> first{};
+    physics->readStates(bodies, first);
+    const glm::vec3 firstWalker = stateOfCharacter(*physics, walker).position;
+    ASSERT_TRUE(physics->restoreState(saved));
+    run();
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        expectSame(stateOf(*physics, bodies[i]), first[i]);
+    }
+    EXPECT_EQ(stateOfCharacter(*physics, walker).position, firstWalker);
+    EXPECT_NE(field, 0u);
+}
+
+// Two worlds with the same handles but different terrain cannot exchange states.
+TEST_F(Physics, RestoreRefusesAnotherTerrain) {
+    std::vector<float> heights = flatHeights();
+    IPhysics* other = factory()->createWorld({});
+    ASSERT_NE(other, nullptr);
+    buildMap(*other);
+    const BodyHandle_t field = physics->createBody(heightField(heights));
+    const BodyHandle_t same = other->createBody(heightField(heights));
+    EXPECT_EQ(field, same);
+    std::vector<std::byte> saved;
+    physics->saveState(saved);
+    EXPECT_TRUE(other->restoreState(saved));
+    factory()->destroyWorld(other);
+
+    other = factory()->createWorld({});
+    ASSERT_NE(other, nullptr);
+    buildMap(*other);
+    heights[3] = 1.0f;
+    EXPECT_EQ(other->createBody(heightField(heights)), field);
+    EXPECT_FALSE(other->restoreState(saved));
+    factory()->destroyWorld(other);
+}
+
 // A second world in the same process, built like the fixture's.
 class PhysicsPair : public Physics {
 protected:
@@ -774,6 +1051,37 @@ TEST_F(PhysicsPair, AwakeStatesKeepAClientInStep) {
     physics->awakeStates(snapshot);
     EXPECT_TRUE(snapshot.empty());  // everything sleeps, and the last snapshots said so
     expectSameScene(bodyStates(*client, onClient), bodyStates(*physics, onServer));
+}
+
+TEST_F(PhysicsPair, ClientPredictsAStepUpFromAnyServerState) {
+    const BodyDesc_t step = staticBox({5.0f, 0.15f, 10.0f}, {3.0f, 0.15f, 1.5f});
+    ASSERT_NE(physics->createBody(step), 0u);
+    ASSERT_NE(client->createBody(step), 0u);
+    const CharacterDesc_t desc{.position = {1.5f, 0.0f, 10.0f}, .maxStep = 0.4f};
+    const CharacterHandle_t onServer = physics->createCharacter(desc);
+    const CharacterHandle_t onClient = client->createCharacter(desc);
+    constexpr glm::vec3 kWalk{3.0f, -1.0f, 0.0f};
+    constexpr int kTicks = 40;
+    std::vector<CharacterState_t> states;
+    for (int i = 0; i < kTicks; ++i) {
+        states.push_back(stateOfCharacter(*physics, onServer));
+        std::ignore = physics->moveCharacter(onServer, kWalk, kDt);
+    }
+    const glm::vec3 server = stateOfCharacter(*physics, onServer).position;
+    EXPECT_NEAR(server.y, 0.3f, 0.05f);
+    for (int i = 0; i < kTicks - 10; ++i) {
+        // The client's character was somewhere else, in the air.
+        const CharacterState_t away{.character = onClient, .position = {-5.0f, 3.0f, 10.0f}};
+        const CharacterState_t acknowledged{onClient, states[static_cast<std::size_t>(i)].position, states[static_cast<std::size_t>(i)].velocity};
+        client->writeCharacters(std::array{away, acknowledged});
+        CharacterResult_t predicted;
+        for (int tick = i; tick < kTicks; ++tick) {
+            predicted = client->moveCharacter(onClient, kWalk, kDt);
+        }
+        // On the very edge of the step the replay may lose a few ticks.
+        EXPECT_NEAR(predicted.position.x, server.x, 0.2f) << i;
+        EXPECT_NEAR(predicted.position.y, server.y, 0.01f) << i;
+    }
 }
 
 TEST_F(PhysicsPair, ClientPredictsItsOwnCharacterFromAServerState) {

@@ -22,6 +22,9 @@ namespace {
 constexpr float kMinRadius = 0.01f;
 constexpr float kResizePenetration = 0.02f;  // how deep a larger capsule may start inside something
 constexpr int kClipIterations = 4;           // enough for a corner: floor and two walls
+constexpr float kMinMissing = 1e-4f;         // metres: a move this much too short was blocked
+constexpr float kMinStepForward = 0.02f;     // metres: less would leave the capsule hanging on the edge of a step
+constexpr float kMinEdgeNormalY = 0.05f;     // less is a wall
 
 bool isCapsule(float radius, float height) {
     return std::isfinite(radius) && std::isfinite(height) && radius >= kMinRadius && height >= 2.0f * radius;
@@ -42,7 +45,17 @@ JPH::RefConst<JPH::Shape> makeCapsule(float radius, float height) {
 
 uint64_t signatureOf(const CharacterDesc_t& desc) {
     const std::array<uint32_t, 2> bits{desc.layer, desc.mask};
-    return JPH::HashBytes(bits.data(), sizeof(bits), JPH::HashBytes(&desc.maxSlope, sizeof(desc.maxSlope)));
+    const std::array numbers{desc.maxSlope, desc.maxStep};
+    return JPH::HashBytes(bits.data(), sizeof(bits), JPH::HashBytes(numbers.data(), sizeof(numbers)));
+}
+
+bool isOnGround(const JPH::CharacterVirtual& character) {
+    return character.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+}
+
+// On the ground, or with the round bottom on an edge. For Jolt a wall touched in the air is steep ground too.
+bool standsOnSomething(const JPH::CharacterVirtual& character) {
+    return isOnGround(character) || (character.IsSupported() && character.GetGroundNormal().GetY() > kMinEdgeNormalY);
 }
 
 // The velocity without its parts into the surfaces the character touched.
@@ -79,7 +92,8 @@ CharacterHandle_t CPhysicsSystem::handleOf(const CharacterSlot_t& slot) const {
 }
 
 CharacterHandle_t CPhysicsSystem::createOne(const CharacterDesc_t& desc) {
-    if (!isCapsule(desc.radius, desc.height) || !isFinite(desc.position) || !std::isfinite(desc.maxSlope)) {
+    if (!isCapsule(desc.radius, desc.height) || !isFinite(desc.position) || !std::isfinite(desc.maxSlope) ||
+        !std::isfinite(desc.maxStep) || desc.maxStep < 0.0f) {
         return 0;
     }
     if (m_freeCharacters.empty()) {
@@ -104,6 +118,7 @@ CharacterHandle_t CPhysicsSystem::createOne(const CharacterDesc_t& desc) {
     slot.mask = desc.mask;
     slot.radius = desc.radius;
     slot.height = desc.height;
+    slot.maxStep = desc.maxStep;
     return makeHandle(index, slot.generation);
 }
 
@@ -137,6 +152,27 @@ void CPhysicsSystem::gatherOpponents(const CharacterSlot_t& slot) {
     }
 }
 
+// After a move from `start` that something blocked: the rest of it, on top of a step no higher than maxStep. True when
+// it went up. Not Jolt's ExtendedUpdate: that one also climbs from the air, where a touched wall counts as support.
+bool CPhysicsSystem::stepUp(const CharacterSlot_t& slot, const glm::vec3& start, const glm::vec3& velocity, float dt) {
+    const glm::vec3 wanted{velocity.x * dt, 0.0f, velocity.z * dt};
+    const glm::vec3 moved = toGlm(slot.body->GetPosition()) - start;
+    const float length = glm::length(wanted);
+    const float room = slot.maxStep - std::max(moved.y, 0.0f);  // the edge may have lifted the round bottom already
+    if (length <= 0.0f || room <= 0.0f) {
+        return false;
+    }
+    const glm::vec3 direction = wanted / length;
+    const float missing = length - std::max(glm::dot(moved, direction), 0.0f);
+    if (missing <= kMinMissing || !slot.body->CanWalkStairs(toJolt(velocity))) {
+        return false;
+    }
+    // On the edge of the step the round bottom touches at a steep angle: Jolt then looks for flat ground further on.
+    return slot.body->WalkStairs(dt, JPH::Vec3(0.0f, room, 0.0f), toJolt(direction * std::max(missing, kMinStepForward)),
+                                 toJolt(direction * 0.5f * slot.radius), JPH::Vec3::sZero(), {},
+                                 CCharacterLayerFilter(m_rules, slot.layer, slot.mask, false), {}, {}, m_temp);
+}
+
 CharacterResult_t CPhysicsSystem::moveOne(const CharacterMove_t& move, float dt) {
     CharacterSlot_t* slot = findCharacter(move.character);
     if (slot == nullptr) {
@@ -145,13 +181,20 @@ CharacterResult_t CPhysicsSystem::moveOne(const CharacterMove_t& move, float dt)
     JPH::CharacterVirtual& character = *slot->body;
     if (dt > 0.0f && std::isfinite(dt) && isFinite(move.velocity)) {
         gatherOpponents(*slot);
-        character.SetLinearVelocity(toJolt(move.velocity));
+        const bool steps = slot->maxStep > 0.0f;
+        const glm::vec3 start = toGlm(character.GetPosition());
+        const JPH::Vec3 velocity = toJolt(move.velocity);
+        // Pushing against the edge of a step that is too high must not lift the round bottom off the ground.
+        character.SetLinearVelocity(steps ? character.CancelVelocityTowardsSteepSlopes(velocity) : velocity);
         // This gravity only presses on the body it stands on; its own fall is in the velocity.
         character.Update(dt, m_system.GetGravity(), {}, CCharacterLayerFilter(m_rules, slot->layer, slot->mask, false), {}, {}, m_temp);
-        slot->velocity = clipVelocity(character, move.velocity);
+        const bool steppedUp = steps && standsOnSomething(character) && stepUp(*slot, start, move.velocity, dt);
+        // On top of a step only the fall is stopped: its edge, still touched, is not a wall.
+        slot->velocity = steppedUp ? glm::vec3{move.velocity.x, std::max(move.velocity.y, 0.0f), move.velocity.z}
+                                   : clipVelocity(character, move.velocity);
     }
     CharacterResult_t result{.position = toGlm(character.GetPosition()), .velocity = slot->velocity};
-    if (character.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround) {
+    if (isOnGround(character)) {
         result.onGround = true;
         result.groundNormal = toGlm(character.GetGroundNormal());
         result.groundBody = handleOf(character.GetGroundBodyID());
@@ -179,6 +222,10 @@ void CPhysicsSystem::writeCharacters(std::span<const CharacterState_t> states) {
             slot->body->SetPosition(toJolt(state.position));
             slot->body->SetLinearVelocity(toJolt(state.velocity));
             slot->velocity = state.velocity;
+            if (slot->maxStep > 0.0f) {  // the next move looks at what it touches: that must be at the new place
+                gatherOpponents(*slot);
+                slot->body->RefreshContacts({}, CCharacterLayerFilter(m_rules, slot->layer, slot->mask, false), {}, {}, m_temp);
+            }
         }
     }
 }

@@ -9,6 +9,7 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/RegisterTypes.h>
 
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -82,11 +84,36 @@ bool isRotation(const glm::quat& q) {
 
 bool isSize(float value) { return std::isfinite(value) && value >= kMinSize; }
 
+static_assert(kHeightFieldHole == JPH::HeightFieldShapeConstants::cNoCollisionValue);
+
+bool hasGoodHeights(std::span<const float> heights) {
+    float lowest = std::numeric_limits<float>::max();
+    float highest = std::numeric_limits<float>::lowest();
+    for (const float height : heights) {
+        if (!std::isfinite(height)) {
+            return false;
+        }
+        if (height != kHeightFieldHole) {
+            lowest = std::min(lowest, height);
+            highest = std::max(highest, height);
+        }
+    }
+    return lowest > highest || std::isfinite(highest - lowest);  // only holes, or a range Jolt can divide
+}
+
+bool isGoodHeightField(const HeightField_t& field) {
+    const auto isSide = [](uint32_t samples) { return samples >= 2 && samples <= kMaxHeightFieldSamples; };
+    return isSide(field.samplesX) && isSide(field.samplesZ) && isSize(field.spacing) &&
+           field.heights.size() == std::size_t{field.samplesX} * field.samplesZ && hasGoodHeights(field.heights);
+}
+
 bool hasGoodShape(const BodyDesc_t& desc) {
     switch (desc.shape) {
         case EBodyShape::kBox: return isSize(desc.halfExtents.x) && isSize(desc.halfExtents.y) && isSize(desc.halfExtents.z);
         case EBodyShape::kSphere: return isSize(desc.radius);
         case EBodyShape::kCapsule: return isSize(desc.radius) && std::isfinite(desc.height) && desc.height >= 2.0f * desc.radius;
+        case EBodyShape::kHeightField:
+            return desc.type == EBodyType::kStatic && !desc.sensor && isGoodHeightField(desc.heightField);
     }
     return false;
 }
@@ -99,8 +126,32 @@ bool isGood(const BodyDesc_t& desc) {
            isRotation(desc.rotation) && isFinite(desc.linearVelocity) && isFinite(desc.angularVelocity);
 }
 
+// Jolt's height field is square: the samples it has too many are holes.
+// nullptr when Jolt refuses it.
+JPH::RefConst<JPH::Shape> makeHeightField(const HeightField_t& field) {
+    const std::size_t side = std::max({field.samplesX, field.samplesZ, 4u});  // Jolt wants two blocks of 2 samples
+    JPH::HeightFieldShapeSettings settings;
+    settings.SetEmbedded();  // on the stack: Jolt must not free it
+    settings.mScale = JPH::Vec3(field.spacing, 1.0f, field.spacing);
+    settings.mSampleCount = static_cast<uint32_t>(side);
+    settings.mBitsPerSample = JPH::HeightFieldShapeConstants::cMaxBitsPerSample;
+    settings.mHeightSamples.resize(side * side, kHeightFieldHole);
+    for (std::size_t z = 0; z < field.samplesZ; ++z) {
+        std::ranges::copy(field.heights.subspan(z * field.samplesX, field.samplesX), settings.mHeightSamples.begin() + z * side);
+    }
+    const JPH::ShapeSettings::ShapeResult result = settings.Create();
+    if (result.HasError()) {
+        ZIGZAG_LOG_ERROR("physics", "height field: {}", result.GetError().c_str());
+        return nullptr;
+    }
+    return result.Get().GetPtr();
+}
+
 // Jolt shapes are reference counted RefTargets: `new` is what its API wants, the RefConst owns them.
 JPH::RefConst<JPH::Shape> makeShape(const BodyDesc_t& desc) {
+    if (desc.shape == EBodyShape::kHeightField) {
+        return makeHeightField(desc.heightField);
+    }
     JPH::Ref<JPH::ConvexShape> shape;
     if (desc.shape == EBodyShape::kBox) {
         const float smallest = std::min({desc.halfExtents.x, desc.halfExtents.y, desc.halfExtents.z});
@@ -127,13 +178,24 @@ JPH::EMotionType motionOf(EBodyType type) {
 }
 
 // The part of a description that never changes: two worlds must agree on it to exchange states.
+uint64_t signatureOf(const HeightField_t& field) {
+    const std::array<uint32_t, 2> size{field.samplesX, field.samplesZ};
+    const uint64_t heights = JPH::HashBytes(field.heights.data(), static_cast<JPH::uint>(field.heights.size_bytes()));
+    return JPH::HashBytes(size.data(), sizeof(size), JPH::HashBytes(&field.spacing, sizeof(field.spacing), heights));
+}
+
 uint64_t signatureOf(const BodyDesc_t& desc) {
     const std::array numbers{desc.halfExtents.x, desc.halfExtents.y,  desc.halfExtents.z,  desc.radius,
                              desc.height,        desc.density,        desc.friction,       desc.restitution,
                              desc.linearDamping, desc.angularDamping, desc.gravityScale};
     const std::array<uint32_t, 6> bits{static_cast<uint32_t>(desc.type), static_cast<uint32_t>(desc.shape), desc.layer, desc.mask,
                                        desc.sensor ? 1u : 0u,            desc.bullet ? 1u : 0u};
-    return JPH::HashBytes(bits.data(), sizeof(bits), JPH::HashBytes(numbers.data(), sizeof(numbers)));
+    const uint64_t signature = JPH::HashBytes(bits.data(), sizeof(bits), JPH::HashBytes(numbers.data(), sizeof(numbers)));
+    if (desc.shape != EBodyShape::kHeightField) {
+        return signature;
+    }
+    const uint64_t field = signatureOf(desc.heightField);
+    return JPH::HashBytes(&field, sizeof(field), signature);
 }
 
 // ---- queries ----
@@ -271,6 +333,9 @@ BodyHandle_t CPhysicsSystem::createOne(const BodyDesc_t& desc) {
         return 0;
     }
     const JPH::RefConst<JPH::Shape> shape = makeShape(desc);
+    if (shape == nullptr) {
+        return 0;
+    }
     JPH::BodyCreationSettings settings(shape, toJolt(desc.position), toJolt(desc.rotation), motionOf(desc.type), layer);
     settings.mLinearVelocity = toJolt(desc.linearVelocity);
     settings.mAngularVelocity = toJolt(desc.angularVelocity);
@@ -626,8 +691,10 @@ void CPhysicsSystem::overlap(const JPH::Shape& shape, JPH::RMat44Arg transform, 
                              std::vector<BodyHandle_t>& out) const {
     out.clear();
     CBodyCollector collector(out);
-    m_system.GetNarrowPhaseQueryNoLock().CollideShape(&shape, JPH::Vec3::sOne(), transform, JPH::CollideShapeSettings(),
-                                                      transform.GetTranslation(), collector, {}, layers);
+    JPH::CollideShapeSettings settings;
+    settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;  // a volume may touch a height field from below
+    m_system.GetNarrowPhaseQueryNoLock().CollideShape(&shape, JPH::Vec3::sOne(), transform, settings, transform.GetTranslation(),
+                                                      collector, {}, layers);
     for (BodyHandle_t& found : out) {
         found = handleOf(JPH::BodyID(static_cast<uint32_t>(found)));
     }

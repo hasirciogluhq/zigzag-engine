@@ -14,7 +14,15 @@ Interface: `src/engine/interface/i_physics.hpp` (`IPhysics`, created by `IPhysic
 
 ## Bodies
 
-`BodyDesc_t`: static, kinematic or dynamic; box, sphere or capsule, centred on the position. Density is in kg/m³ (default 1000).
+`BodyDesc_t`: static, kinematic or dynamic; box, sphere or capsule, centred on the position, or a height field. Density is in kg/m³ (default 1000).
+
+**Height fields** (`EBodyShape::kHeightField`, `BodyDesc_t::heightField`) are terrain: `samplesX` by `samplesZ` heights (2 to 4096 each, they may differ), `spacing` metres apart, copied on creation. Static bodies only, never a sensor.
+
+- Sample (x, z) is `heights[z * samplesX + x]`, at `(x * spacing, height, z * spacing)` from the body's position, turned by its rotation. So sample (0, 0) is at the position, a row runs along +x and the rows follow each other along +z.
+- A cell is two triangles that meet on the line from sample (x, z) to (x + 1, z + 1). Split a drawn mesh the same way and it matches.
+- A sample of `kHeightFieldHole` is a hole: the triangles that use it do not collide.
+- It is a surface without thickness. Overlaps find it only when the volume touches the surface, rays hit it from both sides (the normal is always that of the upper side), and a fast body should be a `bullet`.
+- Heights are stored in 16 bits: the error is about 1/65000 of the range between the lowest and the highest sample.
 
 - `readStates` / `writeStates` copy `BodyState_t` (position, rotation, velocities, awake). `writeStates` teleports, and is how a kinematic body gets its velocity. It does not wake what rested on the body; `destroyBodies` does.
 - `applyImpulses` changes velocities at once, `applyForces` acts over the next `step`. Both act at the centre; a push at a point `p` adds the angular part `cross(p - position, push)`.
@@ -27,6 +35,7 @@ Interface: `src/engine/interface/i_physics.hpp` (`IPhysics`, created by `IPhysic
 An upright capsule with its **origin at the feet** and its own radius, height and `maxSlope`.
 
 - `moveCharacters(moves, dt, results)` moves each one by `velocity * dt`, sliding along what blocks it and pushing dynamic bodies. **Gravity is the caller's**: put it in the velocity. The result has the position, the velocity without the parts into what it touched, and the ground (normal and body).
+- `CharacterDesc_t::maxStep` (default 0: off) lets a character on the ground walk up steps of that height. The round bottom rolls over `radius * (1 - cos(maxSlope))` more by itself (0.1 m with the defaults), also when `maxStep` is 0. It does not pull the character down a step: that is a fall, with the caller's gravity. A `CharacterState_t` taken on the very edge of a step does not say that the character stood there, so a client that replays from it may be a few ticks behind until the next state.
 - `resizeCharacters` is crouch and stand up: the feet stay, and a larger capsule is refused where it would be inside something.
 - `writeCharacters` teleports.
 - `setCharacterCollisions(true)` makes characters block each other. Default off.
@@ -77,4 +86,5 @@ Defined on `PhysicsWorldDesc_t::vars` when given, read at every `step`, all repl
 
 - `RegisterDefaultAllocator()` must run before any Jolt object is constructed. `CJoltUse` does the process-wide setup, counted over all worlds, and is the first member of `CPhysicsSystem`.
 - Jolt's object layers have 16 bits. Each distinct (layer, mask, moving, sensor) combination gets one, so a world can hold 65535 combinations; they are never given back.
+- Jolt's height field is square. A grid that is not is padded with holes up to its longer side, so a long narrow grid costs the memory of the square: split it into several bodies.
 - Jolt's contact listener only records. The records are sorted and turned into events after the step.

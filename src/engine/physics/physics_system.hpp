@@ -216,6 +216,7 @@ private:
         uint32_t mask = kPhysicsAllLayers;
         float radius = 0.0f;
         float height = 0.0f;
+        float maxStep = 0.0f;
         glm::vec3 velocity{0.0f};  // the result of the last move
     };
 
@@ -251,6 +252,7 @@ private:
 
     [[nodiscard]] CharacterHandle_t createOne(const CharacterDesc_t& desc);
     [[nodiscard]] CharacterResult_t moveOne(const CharacterMove_t& move, float dt);
+    [[nodiscard]] bool stepUp(const CharacterSlot_t& slot, const glm::vec3& start, const glm::vec3& velocity, float dt);
     [[nodiscard]] bool resizeOne(const CharacterSize_t& size);
     [[nodiscard]] bool setCapsule(CharacterSlot_t& slot, float radius, float height, float maxPenetration);
     void gatherOpponents(const CharacterSlot_t& slot);
