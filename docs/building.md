@@ -17,12 +17,12 @@
 | Assimp | `assets` | from the system: `brew install assimp` (the xmake recipe pulls in minizip, which fails on the zlib lookup) |
 | spdlog | `log` only | |
 | stb | `assets` (images) | |
-| Dear ImGui (`imgui`, config `sdl3`) | `debugui` | |
+| Dear ImGui (`imgui`, config `sdl3`) | `debugui`, `profiler` (its panel) | |
 | glslang, SPIRV-Cross | `shadercompiler` | HLSL → SPIR-V → MSL. DirectXShaderCompiler has no xmake package for macOS arm64, so DXIL is not produced |
 | FreeType, HarfBuzz, SheenBidi | `text` | |
 | Yoga | `gui` | flexbox layout |
 | Box2D | `physics2d` | v3 |
-| nlohmann_json | `materials`, `assets`, `gui`, `map` | material files, atlases and tilemaps, screen files, maps |
+| nlohmann_json | `materials`, `assets`, `gui`, `map`, `profiler` | material files, atlases and tilemaps, screen files, maps, names in a capture |
 | zstd, LZ4, Brotli, zlib | `compression` | zlib is the system one |
 | GoogleTest (`gtest`) | tests only | |
 

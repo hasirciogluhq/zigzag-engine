@@ -1,6 +1,7 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/interface/i_log.hpp"
 #include "engine/interface/i_physics2d.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_vars.hpp"
 
 #include <algorithm>
@@ -714,6 +715,7 @@ private:
 // step, variables, events
 
 void CPhysics2DWorld::step(float dt) {
+    ZIGZAG_PROFILE_SCOPE("physics2d step");
     applyVariables();
     const auto start = std::chrono::steady_clock::now();
     b2World_Step(m_world, std::max(dt, 0.0f), m_substeps);

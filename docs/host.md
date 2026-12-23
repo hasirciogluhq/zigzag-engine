@@ -16,7 +16,7 @@ auto* vars = host.get<zigzag::IVarsFactory>("vars", zigzag::kVarsFactoryInterfac
 host.exit(0);  // last call of main()
 ```
 
-One `CHost` per process.
+One `CHost` per process. `.profiler = true` also loads the [profiler](profiler.md) (`host.profiler()`, `nullptr` when it is not there); `startDrawing` then adds its panel to the debug UI.
 
 ## Online or offline: one code path
 

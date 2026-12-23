@@ -25,13 +25,14 @@ Plain engine code with no module loaded: math, parsing, data, the registry. The 
 | `interface_test.cpp` | `ZIGZAG_EXPOSE_INTERFACE`, `queryInterface`, `resolveInterface`, `CModule` |
 | `network_task_test.cpp` | `net::Task` / `net::nextEvent` with a fake `INetwork` |
 | `gpu_shader_test.cpp` | `shaderTargetOf`, `makeGpuShader` with a fake device |
+| `profiler_test.cpp`, `profiler_off_test.cpp` | the `ZIGZAG_PROFILE_*` macros: no profiler, not recording, compiled out |
 | `wire_test.cpp` | `wire::put`, `wire::CReader` (packet bytes) |
 
 ## End-to-end tests (`src/tests/e2e/`)
 
 These load the **real DLLs** from `out/.../engine` and use them only through their interfaces, exactly like a host.
 
-- `main.cpp` is the host: a `CHost` ([host.md](host.md)) starts log, threads and files; it runs the tests and ends with `CHost::exit`.
+- `main.cpp` is the host: a `CHost` ([host.md](host.md)) starts log, threads, files and the profiler; it runs the tests and ends with `CHost::exit`.
 - `modules.hpp`: `e2e::module(name)` loads a module once; `e2e::interfaceOf<T>(module, interfaceName)` returns its interface.
 
 | File | Suites | What is exercised |
@@ -66,6 +67,7 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 | `text_test.cpp` | `Text` | Metrics, kerning, ligatures, fallback, wrapping, alignment, carets, right-to-left, the atlas, SDF |
 | `gui_test.cpp`, `gui_files_test.cpp` | `Gui` | Tree, styles, layout, input routing, every widget, drawing into a recording drawer; animation, binding, screen files, navigation, drag and drop |
 | `debugui_test.cpp` | `DebugUI` | Panels, input capture, drawing through draw2d |
+| `profiler_test.cpp` | `Profiler` | Scope trees, worker threads, counters, the frame ring and its statistics, pausing, overflow, the Chrome trace, captures, variables |
 | `physics2d_test.cpp` | `Physics2D` | Bodies, shapes, joints, queries, events, the character mover, one-way platforms, tile colliders |
 | `assets2d_test.cpp` | `Assets2D` | Images, Aseprite / TexturePacker atlases, Tiled maps, broken files, async loading |
 | `audio_test.cpp` | `Audio` | A sound file played from its bytes, missing and broken files, shutdown during a read |

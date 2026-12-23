@@ -1,6 +1,7 @@
 #include "engine/draw2d/draw2d.hpp"
 #include "engine/interface/create_interface.hpp"
 #include "engine/interface/gpu_shader.hpp"
+#include "engine/interface/i_profiler.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -318,6 +319,7 @@ void CDraw2D::addCommand(const Draw2DList_t& list, const Draw2DCommand_t& comman
 // --- flush ---
 
 void CDraw2D::flush(uint64_t graphicsTexture, uint32_t width, uint32_t height) {
+    ZIGZAG_PROFILE_SCOPE("draw2d flush");
     m_stats = Draw2DStats_t{.lists = m_lists,
                             .commands = m_commands,
                             .textures = static_cast<uint32_t>(m_textures.size())};

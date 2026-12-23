@@ -71,6 +71,7 @@ A named group of values set together: `defineProfile("lan", "...", {{"net_interp
 | `network` (after `INetwork::bindVars`) | `net_fake_lag_ms`, `net_fake_jitter_ms`, `net_fake_loss` |
 | `replication` | `net_delta`, `net_max_packet_bytes`, `net_snapshot_history`, `net_interpolate`, `net_interp_delay`, `net_extrapolate_max`, `net_predict`, `net_predict_max_inputs` |
 | `session` (server) | `sv_maxclients`, `sv_connect_timeout`, `sv_timeout`, `sv_reconnect_grace`, `sv_resume_auth`, `sv_snapshot_interval`, `sv_cheats`, `net_reliable_buffer`; commands `status`, `kick`, `say` |
+| `profiler` (after `IProfiler::bindVars`) | `profiler_enable`, `profiler_frames` |
 | `session` (client) | `cl_timeout`, `cl_reconnect`, `cl_reconnect_attempts`, `cl_reconnect_delay`, `net_reliable_buffer` |
 
 Not done yet: an on-screen panel. `list()` has the data; drawing it (Dear ImGui) is still to be written.

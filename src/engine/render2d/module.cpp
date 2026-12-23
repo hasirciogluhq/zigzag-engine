@@ -1,4 +1,5 @@
 #include "engine/interface/create_interface.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/render2d/renderer2d.hpp"
 
 #include <algorithm>
@@ -328,6 +329,7 @@ void CRenderer2D::submitLight(const Light2D_t& light) {
 }
 
 void CRenderer2D::endFrame() {
+    ZIGZAG_PROFILE_SCOPE("render2d frame");
     if (!m_inFrame) {
         return;
     }

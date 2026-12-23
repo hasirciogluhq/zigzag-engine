@@ -14,6 +14,7 @@
 #include <Jolt/RegisterTypes.h>
 
 #include "engine/interface/i_log.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_vars.hpp"
 
 #include <algorithm>
@@ -482,6 +483,7 @@ uint64_t CPhysicsSystem::bodyUserData(BodyHandle_t handle) const {
 // step
 
 void CPhysicsSystem::step(float dt) {
+    ZIGZAG_PROFILE_SCOPE("physics step");
     if (!(dt > 0.0f) || !std::isfinite(dt)) {
         return;
     }

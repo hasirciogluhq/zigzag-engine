@@ -18,7 +18,8 @@ bool start(const std::filesystem::path& engineDir, const std::filesystem::path& 
     // Four workers on any machine: the tests behave the same everywhere.
     return g_host.start({.engineDir = engineDir,
                          .log = {.level = ELogLevel::kWarn, .file = logFile.string()},
-                         .threads = {.workers = 4}});
+                         .threads = {.workers = 4},
+                         .profiler = true});
 }
 
 CHost& host() {

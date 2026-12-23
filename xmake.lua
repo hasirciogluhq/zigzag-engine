@@ -364,6 +364,9 @@ engine_module("postfx", {"interface"}, {"glm"})
 engine_module("gui", {"interface"}, {"yoga", "glm", "nlohmann_json"})
 -- Developer UI: Dear ImGui, input through its SDL3 backend, drawing through draw2d. Interface: DebugUI001.
 engine_module("debugui", {"interface"}, {"imgui", "libsdl3", "glm"})
+-- CPU profiler: scopes, counters, frame times, Chrome trace export, a debug UI panel (ImGui calls on debugui's context).
+-- Optional; bound to every module through BindProfiler. Interface: Profiler001.
+engine_module("profiler", {"interface"}, {"imgui", "nlohmann_json"})
 -- The 2D scene renderer: sprites, tilemaps, 2D text and lights, drawn through draw2d. Interface: Renderer2D001.
 engine_module("render2d", {"interface", "core"}, {"glm"})
 -- 2D physics (Box2D). Interface: Physics2DFactory001.
@@ -411,11 +414,12 @@ target("e2e_tests")
     add_deps("log", "network", "platform", "render", "particles", "assets", "audio", "physics", "vars", "replication", "engine",
              "crypto", "secrets", "threads", "files", "compression", "animation", "world", "visibility",
              "graphics", "shadercompiler", "shaders", "text", "draw2d", "materials", "lighting", "postfx", "gui", "debugui",
-             "physics2d", "render2d", "map", {inherit = false})
+             "physics2d", "render2d", "map", "profiler", {inherit = false})
     add_files("src/tests/e2e/*.cpp")
     -- libsdl3: platform_test.cpp and debugui_test.cpp post the events a keyboard, mouse or touch screen would send.
     -- imgui: debugui_test.cpp calls ImGui directly on debugui's context.
-    add_packages("gtest", "libsdl3", "glm", "imgui")
+    -- nlohmann_json: profiler_test.cpp parses the exported trace.
+    add_packages("gtest", "libsdl3", "glm", "imgui", "nlohmann_json")
     test_rpath()
     set_rundir("$(projectdir)")
     add_tests("default", {rundir = os.projectdir()})

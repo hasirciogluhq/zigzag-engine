@@ -21,6 +21,9 @@ public:
     static void setThreads(IThreads* threads);
     // The same for the file system (files.dll -> the modules' BindFiles). Start it right after the threads.
     static void setFiles(IFiles* fileSystem);
+    // The same for the profiler (profiler.dll -> the modules' BindProfiler). Modules loaded before this call get it
+    // too: the log, the threads and the files are always loaded first. nullptr takes it away.
+    static void setProfiler(IProfiler* profiler);
 
     [[nodiscard]] bool load(const std::filesystem::path& file);
     [[nodiscard]] CreateInterfaceFn factory() const { return m_factory; }
@@ -57,5 +60,10 @@ private:
 // host then calls pump() once per frame if it watches files. A host that links core also calls bindCoreFiles.
 // Returns nullptr on failure; the helpers then search assets/ upward themselves.
 [[nodiscard]] IFiles* startFiles(CModule& module, const std::filesystem::path& engineDir);
+
+// Host helper, called on the main thread at any time after startThreads: loads profiler.dll and binds it to this process
+// and to every module. It records only after setRecording(true) or profiler_enable. Returns nullptr on failure; the
+// ZIGZAG_PROFILE_* macros then do nothing.
+[[nodiscard]] IProfiler* startProfiler(CModule& module, const std::filesystem::path& engineDir);
 
 }  // namespace zigzag

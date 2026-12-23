@@ -134,10 +134,15 @@ template <typename Interface, typename Desc>
     if (!desc.debugui) {
         return {};
     }
-    return startModule(host, "debugui", kDebugUIInterface,
-                       DebugUIDesc_t{.platform = d.platform, .draw2d = d.draw2d, .vars = desc.vars, .log = host.log(),
-                                     .threads = host.threads()},
-                       d.debugui);
+    const DebugUIDesc_t debugui{.platform = d.platform, .draw2d = d.draw2d, .vars = desc.vars, .log = host.log(),
+                                .threads = host.threads()};
+    if (const Result_t started = startModule(host, "debugui", kDebugUIInterface, debugui, d.debugui); !started) {
+        return started;
+    }
+    if (host.profiler() != nullptr && !host.profiler()->attachDebugUI(d.debugui)) {
+        ZIGZAG_LOG_WARN("host", "the profiler panel could not be registered");
+    }
+    return {};
 }
 
 template <typename Interface>

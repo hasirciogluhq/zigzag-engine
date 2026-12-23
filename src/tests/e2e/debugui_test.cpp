@@ -2,6 +2,7 @@
 #include "engine/interface/i_draw2d.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_platform.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_vars.hpp"
 #include "tests/e2e/modules.hpp"
 
@@ -334,6 +335,36 @@ TEST_F(DebugUI, LayoutIsSavedAndLoaded) {
     probe.calls = 0;
     frame();
     EXPECT_EQ(probe.calls, 1);
+}
+
+TEST_F(DebugUI, TheProfilerPanelDrawsScopesAndCounters) {
+    IProfiler* profiler = e2e::host().profiler();
+    ASSERT_NE(profiler, nullptr);
+    ASSERT_TRUE(profiler->attachDebugUI(debugUI));
+    debugUI->setPanelShown("Profiler", true);
+    profiler->clear();
+    frame();
+    ImGui::SetWindowSize("Profiler", ImVec2{390.0f, 800.0f});  // nothing is scrolled out
+    frames(2);
+    const std::size_t emptyPanel = draw2d.vertices.size();
+
+    profiler->setRecording(true);
+    ZIGZAG_PROFILE_FRAME();
+    {
+        ZIGZAG_PROFILE_SCOPE("outer");
+        ZIGZAG_PROFILE_SCOPE("inner");
+        ZIGZAG_PROFILE_COUNTER("things", 3);
+    }
+    ZIGZAG_PROFILE_FRAME();
+    frames(3);
+    EXPECT_GT(draw2d.vertices.size(), emptyPanel);
+    profiler->setRecording(false);
+    frames(2);  // paused: the frame slider
+    EXPECT_GT(draw2d.vertices.size(), emptyPanel);
+
+    ASSERT_TRUE(profiler->attachDebugUI(nullptr));
+    EXPECT_FALSE(debugUI->panelShown("Profiler"));
+    profiler->clear();
 }
 
 TEST_F(DebugUI, FontAtlasTextureIsCreatedOnce) {

@@ -23,6 +23,7 @@
 #include "engine/interface/i_materials.hpp"
 #include "engine/interface/i_physics2d.hpp"
 #include "engine/interface/i_post_fx.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_renderer2d.hpp"
 #include "engine/interface/i_shader_compiler.hpp"
 #include "engine/interface/i_shaders.hpp"
@@ -97,6 +98,7 @@ INSTANTIATE_TEST_SUITE_P(Engine, Modules,
                                          ModuleCase_t{"world", kWorldFactoryInterface},
                                          ModuleCase_t{"visibility", kVisibilityFactoryInterface},
                                          ModuleCase_t{"map", kMapInterface},
+                                         ModuleCase_t{"profiler", kProfilerInterface},
                                          ModuleCase_t{"engine", kEngineFactoryInterface}));
 
 }  // namespace

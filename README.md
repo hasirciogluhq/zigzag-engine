@@ -44,6 +44,7 @@ Everything is under [docs/](docs/README.md):
 | [Animation](docs/animation.md) | Skinned models and pose math |
 | [Gameplay helpers](docs/gameplay.md) | Launch options, primitive meshes, particles, audio |
 | [Logging](docs/logging.md) | Log macros, levels, files |
+| [Profiler](docs/profiler.md) | CPU scopes, counters, frame times, Perfetto captures |
 | [Conventions](docs/conventions.md) | Language rules and naming |
 
 ## Contributing

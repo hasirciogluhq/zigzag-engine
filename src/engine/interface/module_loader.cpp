@@ -1,6 +1,7 @@
 #include "engine/interface/module_loader.hpp"
 
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
     #include <windows.h>
@@ -20,8 +21,22 @@ IFiles* g_files = nullptr;
 using BindLogFn = void (*)(ILog*);
 using BindThreadsFn = void (*)(IThreads*);
 using BindFilesFn = void (*)(IFiles*);
+using BindProfilerFn = void (*)(IProfiler*);
+
+// Of every module loaded so far: the profiler may be started after them.
+std::vector<BindProfilerFn>& profilerBinders() {
+    static std::vector<BindProfilerFn> binders;
+    return binders;
+}
 
 }  // namespace
+
+void CModule::setProfiler(IProfiler* profiler) {
+    profiling::bind(profiler);
+    for (const BindProfilerFn bindProfiler : profilerBinders()) {
+        bindProfiler(profiler);
+    }
+}
 
 void CModule::setThreads(IThreads* threads) {
     g_threads = threads;
@@ -42,6 +57,7 @@ bool CModule::load(const std::filesystem::path& file) {
     BindLogFn bindLog = nullptr;
     BindThreadsFn bindThreads = nullptr;
     BindFilesFn bindFiles = nullptr;
+    BindProfilerFn bindProfiler = nullptr;
 #if defined(_WIN32)
     m_handle = LoadLibraryA(file.string().c_str());
     if (m_handle == nullptr) {
@@ -52,6 +68,7 @@ bool CModule::load(const std::filesystem::path& file) {
     bindLog = reinterpret_cast<BindLogFn>(GetProcAddress(static_cast<HMODULE>(m_handle), "BindLog"));
     bindThreads = reinterpret_cast<BindThreadsFn>(GetProcAddress(static_cast<HMODULE>(m_handle), "BindThreads"));
     bindFiles = reinterpret_cast<BindFilesFn>(GetProcAddress(static_cast<HMODULE>(m_handle), "BindFiles"));
+    bindProfiler = reinterpret_cast<BindProfilerFn>(GetProcAddress(static_cast<HMODULE>(m_handle), "BindProfiler"));
 #else
     m_handle = dlopen(file.string().c_str(), RTLD_NOW | RTLD_LOCAL);
     if (m_handle == nullptr) {
@@ -62,6 +79,7 @@ bool CModule::load(const std::filesystem::path& file) {
     bindLog = reinterpret_cast<BindLogFn>(dlsym(m_handle, "BindLog"));
     bindThreads = reinterpret_cast<BindThreadsFn>(dlsym(m_handle, "BindThreads"));
     bindFiles = reinterpret_cast<BindFilesFn>(dlsym(m_handle, "BindFiles"));
+    bindProfiler = reinterpret_cast<BindProfilerFn>(dlsym(m_handle, "BindProfiler"));
 #endif
     if (m_factory == nullptr) {
         ZIGZAG_LOG_ERROR("module", "CreateInterface not found: {}", file.string());
@@ -75,6 +93,10 @@ bool CModule::load(const std::filesystem::path& file) {
     }
     if (bindFiles != nullptr && g_files != nullptr) {
         bindFiles(g_files);
+    }
+    if (bindProfiler != nullptr) {
+        profilerBinders().push_back(bindProfiler);
+        bindProfiler(profiling::get());
     }
     ZIGZAG_LOG_DEBUG("module", "loaded: {}", file.filename().string());
     return true;
@@ -128,6 +150,17 @@ IFiles* startFiles(CModule& module, const std::filesystem::path& engineDir) {
     fileSystem->mountAssetsUpward();
     CModule::setFiles(fileSystem);
     return fileSystem;
+}
+
+IProfiler* startProfiler(CModule& module, const std::filesystem::path& engineDir) {
+    if (!module.load(engineDir / moduleFileName("profiler"))) {
+        return nullptr;
+    }
+    auto* profiler = module.getInterface<IProfiler>(kProfilerInterface);
+    if (profiler != nullptr) {
+        CModule::setProfiler(profiler);
+    }
+    return profiler;
 }
 
 }  // namespace zigzag

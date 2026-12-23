@@ -2,6 +2,7 @@
 
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_log.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_threads.hpp"
 
 #if defined(_WIN32)
@@ -72,8 +73,8 @@ void registerModuleFactory(CreateInterfaceFn factory);
   }
 
 // The module's single CreateInterface export. Called once in one .cpp file of each module.
-// BindLog / BindThreads / BindFiles: CModule::load hands the host's log sink, thread pool and file system to this
-// module (nothing to do in module code).
+// BindLog / BindThreads / BindFiles / BindProfiler: CModule hands the host's log sink, thread pool, file system and
+// profiler to this module (nothing to do in module code).
 #define ZIGZAG_EXPORT_MODULE()                                                   \
   extern "C" ZIGZAG_EXPORT void *CreateInterface(const char *name,               \
                                                int *returnCode) {              \
@@ -87,4 +88,7 @@ void registerModuleFactory(CreateInterfaceFn factory);
   }                                                                            \
   extern "C" ZIGZAG_EXPORT void BindFiles(::zigzag::IFiles *fileSystem) {          \
     ::zigzag::files::bind(fileSystem);                                           \
+  }                                                                            \
+  extern "C" ZIGZAG_EXPORT void BindProfiler(::zigzag::IProfiler *profiler) {      \
+    ::zigzag::profiling::bind(profiler);                                         \
   }

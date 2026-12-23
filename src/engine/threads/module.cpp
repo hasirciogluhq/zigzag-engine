@@ -1,5 +1,6 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/interface/i_log.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_threads.hpp"
 
 #include <algorithm>
@@ -190,6 +191,7 @@ public:
         if (count == 0 || fn == nullptr) {
             return;
         }
+        ZIGZAG_PROFILE_SCOPE("parallel for");
         // Everyone (the helpers and this thread) takes the next index until none is left. The shared state lives
         // on this stack: safe, because this function only returns after every helper has finished.
         struct Shared_t {
@@ -227,7 +229,10 @@ public:
         }
     }
 
-    void pumpMain() override { pumpMainFrom(m_mainThread); }
+    void pumpMain() override {
+        ZIGZAG_PROFILE_SCOPE("main thread queue");
+        pumpMainFrom(m_mainThread);
+    }
 
     // --- long-lived threads ---
 
@@ -310,7 +315,10 @@ private:
     // Runs a job with the lock released, then records that it is finished.
     void runJob(const Job_t& job, std::unique_lock<std::mutex>& lock) {
         lock.unlock();
-        job.fn(job.user);
+        {
+            ZIGZAG_PROFILE_SCOPE("job");
+            job.fn(job.user);
+        }
         lock.lock();
         m_unfinished.erase(job.id);
         ++m_finished;

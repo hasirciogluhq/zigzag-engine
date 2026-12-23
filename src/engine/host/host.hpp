@@ -22,6 +22,7 @@ struct HostDesc_t {
     std::filesystem::path engineDir;  // where the engine modules are
     LogConfig_t log;
     ThreadsConfig_t threads;
+    bool profiler = false;  // also load profiler.dll (docs/profiler.md); the host starts without it when it is missing
 };
 
 // The three shared services (log, threads, files) and the engine modules, loaded by name on first use.
@@ -55,12 +56,15 @@ public:
     [[nodiscard]] ILog* log() const { return m_log; }
     [[nodiscard]] IThreads* threads() const { return m_threads; }
     [[nodiscard]] IFiles* files() const { return m_files; }
+    // nullptr: not asked for, or not there.
+    [[nodiscard]] IProfiler* profiler() const { return m_profiler; }
 
 private:
     std::filesystem::path m_engineDir;
     ILog* m_log = nullptr;
     IThreads* m_threads = nullptr;
     IFiles* m_files = nullptr;
+    IProfiler* m_profiler = nullptr;
     std::map<std::string, std::unique_ptr<CModule>> m_modules;
 };
 

@@ -2,6 +2,7 @@
 
 #include "engine/interface/i_log.hpp"
 #include "engine/interface/i_post_fx.hpp"
+#include "engine/interface/i_profiler.hpp"
 #include "engine/interface/i_shaders.hpp"
 #include "engine/interface/i_text.hpp"
 #include "engine/interface/i_vars.hpp"
@@ -382,6 +383,7 @@ void CRenderSystem::prepareLighting() {
     if (m_lighting == nullptr) {
         return;
     }
+    ZIGZAG_PROFILE_SCOPE("render lights");
     for (size_t index = m_views.size(); index-- > 0;) {
         m_lighting->prepare(lightingView(m_views[index]), m_views[index].lighting);
     }
@@ -390,6 +392,7 @@ void CRenderSystem::prepareLighting() {
 
 // One cull for every camera view and every shadow view of the frame.
 void CRenderSystem::cullViews() {
+    ZIGZAG_PROFILE_SCOPE("render cull");
     m_cullViews.clear();
     m_firstShadowCullView.clear();
     for (const View_t& view : m_views) {
@@ -495,6 +498,7 @@ void CRenderSystem::selectShadowItems(size_t viewIndex, size_t cullView) {
 
 // One IMaterials::prepare per variant for every material of the frame (never one call per object).
 void CRenderSystem::prepareMaterials(EPassKind kind) {
+    ZIGZAG_PROFILE_SCOPE("render materials");
     auto& tables = m_tables[static_cast<size_t>(kind)];
     for (PreparedTable_t& table : tables) {
         table.ids.clear();
@@ -556,6 +560,7 @@ void CRenderSystem::addInstancedMaterials(EPassKind kind, std::vector<MaterialId
 
 // Per view: the colour batches of the items it shows and the batches of each of its shadow views.
 void CRenderSystem::buildViewBatches() {
+    ZIGZAG_PROFILE_SCOPE("render batches");
     m_instances.clear();
     const bool instancing = instancingEnabled();
     for (size_t index = 0; index < m_views.size(); ++index) {
@@ -586,6 +591,7 @@ void CRenderSystem::recordShadows(View_t& view) {
     if (lighting.shadowViews.empty() || !lighting.shadowAtlas.valid()) {
         return;
     }
+    ZIGZAG_PROFILE_SCOPE("render shadow pass");
     IGraphics& graphics = *m_graphics;
     graphics.beginRenderPass({.depth = {.texture = lighting.shadowAtlas, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
                               .debugName = "render-shadows"});
@@ -620,6 +626,7 @@ void CRenderSystem::recordShadows(View_t& view) {
 }
 
 void CRenderSystem::recordView(View_t& view, size_t index) {
+    ZIGZAG_PROFILE_SCOPE("render view");
     IGraphics& graphics = *m_graphics;
     if (m_lighting != nullptr) {
         if (index != m_lastPreparedView) {
@@ -668,6 +675,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
 // its target); without postfx the HDR image is blitted there as it is.
 void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth) {
+    ZIGZAG_PROFILE_SCOPE("render post effects");
     IGraphics& graphics = *m_graphics;
     if (m_postfx == nullptr) {
         graphics.blitTexture({.texture = hdr}, view.rect, EGpuFilter::kLinear);
@@ -701,6 +709,7 @@ void CRenderSystem::endFrame() {
     if (!m_initialized) {
         return;
     }
+    ZIGZAG_PROFILE_SCOPE("render frame");
     m_stats = {};
     m_stats.submitted = static_cast<uint32_t>(m_items.size());
     m_stats.meshes = m_meshes.count();
@@ -743,6 +752,8 @@ void CRenderSystem::endFrame() {
         }
     }
     m_stats.views = static_cast<uint32_t>(m_views.size());
+    ZIGZAG_PROFILE_COUNTER("render draw calls", m_stats.drawCalls);
+    ZIGZAG_PROFILE_COUNTER("render triangles", m_stats.triangles);
 
     if (began) {
         m_graphics->endFrame();

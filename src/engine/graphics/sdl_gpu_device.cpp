@@ -1,6 +1,7 @@
 #include "engine/graphics/sdl_gpu_device.hpp"
 
 #include "engine/interface/i_log.hpp"
+#include "engine/interface/i_profiler.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -792,6 +793,7 @@ void CSdlGpuDevice::destroy(GpuPipelineHandle_t handle) {
 // ===========================================================================
 
 std::optional<GpuFrame_t> CSdlGpuDevice::beginFrame() {
+    ZIGZAG_PROFILE_SCOPE("gpu begin frame");  // with vsync most of it is waiting for the display
     if (m_device == nullptr || m_frameActive) {
         return std::nullopt;
     }
@@ -834,6 +836,9 @@ void CSdlGpuDevice::endFrame() {
     if (!m_frameActive) {
         return;
     }
+    ZIGZAG_PROFILE_SCOPE("gpu end frame");
+    ZIGZAG_PROFILE_COUNTER("gpu draw calls", m_stats.drawCalls);
+    ZIGZAG_PROFILE_COUNTER("gpu uploaded bytes", m_stats.uploadedBytes);
     submitCommands();
     (void)m_textures.destroy(std::exchange(m_swapchainHandle, GpuTextureHandle_t{}));
     m_frameActive = false;

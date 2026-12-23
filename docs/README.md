@@ -18,6 +18,7 @@
 | [text.md](text.md) | `text.dll`: fonts, shaping, layout, carets, the glyph atlas |
 | [gui.md](gui.md) | `gui.dll`: the retained player-facing GUI |
 | [debugui.md](debugui.md) | `debugui.dll`: Dear ImGui for developer tools |
+| [profiler.md](profiler.md) | `profiler.dll`: CPU scopes, counters, frame times, Perfetto captures, the profiler panel |
 | [physics2d.md](physics2d.md) | `physics2d.dll`: Box2D bodies, joints, queries, character mover, tile colliders |
 | [networking.md](networking.md) | `network.dll`: TCP + UDP on one port, handshake, events, coroutines |
 | [session.md](session.md) | `engine.dll` (`EngineFactory001`: server and client ends) and `replication.dll`: built-in / listen / dedicated server, joining, snapshots, delta, interpolation, prediction |

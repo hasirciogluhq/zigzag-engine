@@ -43,7 +43,7 @@ src/engine/          interface/ (static lib: registry + all i_*.hpp), core/ (cor
                      log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/
                      replication/ crypto/ secrets/ compression/ animation/ world/ map/ visibility/
                      graphics/ shadercompiler/ shaders/ materials/ lighting/ postfx/ render/ render2d/ draw2d/ text/
-                     gui/ debugui/ (one DLL each)
+                     gui/ debugui/ profiler/ (one DLL each)
 src/tests/           unit/ (no module loaded), e2e/ (loads the real DLLs through their interfaces)
 assets/              engine shaders (shaders/*.hlsl), fonts, and test fixtures (models/, 2d/, materials/, gui/)
 docs/                documentation

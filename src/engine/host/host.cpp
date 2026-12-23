@@ -23,6 +23,10 @@ bool CHost::start(const HostDesc_t& desc) {
     m_files = startFiles(addModule("files"), m_engineDir);
     bindCoreFiles(m_files);
     share("files");
+    if (desc.profiler) {
+        m_profiler = startProfiler(addModule("profiler"), m_engineDir);
+        share("profiler");
+    }
     return m_log != nullptr && m_threads != nullptr && m_files != nullptr;
 }
 

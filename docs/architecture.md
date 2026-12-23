@@ -19,6 +19,7 @@ src/
     log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/ replication/
     crypto/ secrets/ compression/ animation/ world/ map/ visibility/
     graphics/ shadercompiler/ shaders/ materials/ lighting/ postfx/ render/ render2d/ draw2d/ text/ gui/ debugui/
+    profiler/
                      each one its own DLL behind an interface
   tests/
     unit/            no module loaded: core.dll + interface code
@@ -64,6 +65,7 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 | `text` | shared | `Text001` | Fonts, shaping, bidirectional text, layout, the glyph atlas (FreeType, HarfBuzz, SheenBidi). See [text.md](text.md) |
 | `gui` | shared | `Gui001` | Our own retained GUI for players: widgets, styles, layout (Yoga), input, animation, data binding. See [gui.md](gui.md) |
 | `debugui` | shared | `DebugUI001` | Dear ImGui for developer tools, drawn through `draw2d`. See [debugui.md](debugui.md) |
+| `profiler` | shared | `Profiler001` | CPU scopes, counters, frame times, captures for Perfetto, a debug UI panel. Optional; bound to every module. See [profiler.md](profiler.md) |
 | `assets` | shared | `Assets001` | Models (Assimp), images, atlases, tilemaps + cache. See [animation.md](animation.md), [2d.md](2d.md) |
 | `particles` | shared | `Particles001` | CPU particle simulation, 3D and 2D. See [gameplay.md](gameplay.md), [2d.md](2d.md) |
 | `audio` | shared | `Audio001` | miniaudio. See [gameplay.md](gameplay.md) |
@@ -80,7 +82,7 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 
 ## Interface system (Source-style CreateInterface)
 
-- Every module exports **one** C function: `void* CreateInterface(const char* name, int* returnCode)`. `ZIGZAG_EXPORT_MODULE()` generates it (and `BindLog`, `BindThreads`, `BindFiles`: the three services every module is handed when it is loaded, see [logging.md](logging.md), [threads.md](threads.md), [files.md](files.md)); it is used once, in the module's `module.cpp`.
+- Every module exports **one** C function: `void* CreateInterface(const char* name, int* returnCode)`. `ZIGZAG_EXPORT_MODULE()` generates it (and `BindLog`, `BindThreads`, `BindFiles`: the three services every module is handed when it is loaded, see [logging.md](logging.md), [threads.md](threads.md), [files.md](files.md); and `BindProfiler` for the optional [profiler](profiler.md)); it is used once, in the module's `module.cpp`.
 - Classes register themselves in the module-local registry with `ZIGZAG_EXPOSE_INTERFACE(ImplClass, InterfaceType, kVersionName)`. The instance is a function-local `static`: one object for the lifetime of the module, no ownership transfer.
 - Interface names carry a version and every one is at `001`. An interface is changed in place and all callers are fixed; a second version is never added next to the first.
 - **Factories:** where one process needs several instances (a client and a server each need their own physics world and network connection), the module exposes a factory: `IPhysicsFactory::createWorld`, `INetworkFactory::createNetwork`. The factory owns what it creates until the module exits, or until `destroyWorld` where there is one.
