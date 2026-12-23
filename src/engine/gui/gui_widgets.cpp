@@ -848,7 +848,7 @@ void CGui::setItems(WidgetId_t dropdown, std::span<const std::string_view> items
     e.itemSources.assign(items.begin(), items.end());
     e.items.clear();
     for (const std::string& item : e.itemSources) {
-        e.items.push_back(translated(item));
+        e.items.push_back(m_bindings.translated(item));
     }
     Widget_t& w = m_widgets[i];
     if (w.selected >= static_cast<int64_t>(e.items.size())) {
@@ -914,7 +914,7 @@ WidgetId_t CGui::addTab(WidgetId_t tabs, std::string_view label) {
     const uint32_t page = createWidget(EWidget::kPanel, i);
     setStyle(idOf(page), GuiStyle_t{.flexGrow = 1.0f}, EGuiState::kNormal);
     extra(i).itemSources.emplace_back(label);
-    extra(i).items.push_back(translated(label));
+    extra(i).items.push_back(m_bindings.translated(label));
     if (m_widgets[i].selected < 0) {
         m_widgets[i].selected = 0;
     } else {
@@ -1252,7 +1252,7 @@ bool CGui::updateList(uint32_t list) {
         m_binds.push_back(Bind_t{.list = list, .row = row, .index = index, .created = created});
     }
     markLayout(list);
-    m_bindingsDirty = true;  // bindings inside the rows show other data rows now
+    m_bindings.markDirty();  // bindings inside the rows show other data rows now
     return true;
 }
 
@@ -1395,7 +1395,7 @@ void CGui::update(float dt) {
         const float scale = m_vars->getFloat("gui_scale");
         m_tooltipDelay = m_vars->getFloat("gui_tooltip_delay");
         m_caretBlink = m_vars->getFloat("gui_caret_blink");
-        m_hotReload = m_vars->getBool("gui_hot_reload");
+        m_files.setHotReload(m_vars->getBool("gui_hot_reload"));
         const bool bounds = m_vars->getBool("gui_debug_bounds");
         if (scale > 0.0f && scale != m_guiScale) {
             m_guiScale = scale;
@@ -1408,16 +1408,16 @@ void CGui::update(float dt) {
             }
         }
     }
-    pumpFiles();
+    m_files.pump(*this);
     updateTooltips(dt);
     blinkCaret(*this, dt);
-    advanceAnimations(dt);
+    m_animations.advance(*this, dt);
     // Bindings -> styles -> layout -> list rows; rows that were placed or filled need one more round. Three rounds at
     // most.
     for (int round = 0; round < 3; ++round) {
         bool again = false;
-        if (m_bindingsDirty) {
-            static_cast<void>(applyBindings());
+        if (m_bindings.dirty()) {
+            m_stats.bindingsApplied += m_bindings.apply(*this);
         }
         for (std::size_t r = 0; r < m_roots.size(); ++r) {
             if (m_roots[r].stylesDirty) {
@@ -1436,13 +1436,13 @@ void CGui::update(float dt) {
             break;
         }
     }
-    dropFinishedTracks();
+    m_animations.dropFinishedTracks();
     uint32_t count = 0;
     for (uint32_t w = 1; w < m_widgets.size(); ++w) {
         count += m_widgets[w].alive ? 1u : 0u;
     }
     m_stats.widgets = count;
-    m_stats.animations = static_cast<uint32_t>(m_tracks.size() + m_playing.size());
+    m_stats.animations = m_animations.running();
 }
 
 }  // namespace zigzag::gui

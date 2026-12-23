@@ -16,7 +16,7 @@
 
 namespace zigzag {
 
-// One submitted draw, copied (its bones went into the frame's bone array).
+// One submitted draw, copied (its bones and LOD meshes went into the frame's arrays).
 struct FrameItem_t {
     MeshHandle_t mesh;
     MaterialId_t material;
@@ -24,9 +24,18 @@ struct FrameItem_t {
     VisibilityHandle_t visibility = 0;
     uint32_t boneOffset = 0;
     uint32_t boneCount = 0;
+    uint32_t lodOffset = 0;  // meshes of LOD 1, 2, ...
+    uint32_t lodCount = 0;
     uint8_t layer = 0;
     bool castShadow = true;
     bool fullscreen = false;
+};
+
+// An item one view (or shadow view) shows, with the mesh it draws there.
+struct ViewItem_t {
+    const GpuMesh_t* mesh = nullptr;  // nullptr: a full-screen triangle, or a stale mesh (not drawn)
+    uint32_t item = 0;                // FrameItem_t index
+    uint32_t lod = 0;                 // of `mesh`
 };
 
 // The material variants one pass is prepared for; each is its own registered material pass (vertex layout).
@@ -56,7 +65,6 @@ struct Batch_t {
 
 struct BatchInput_t {
     std::span<const FrameItem_t> items;
-    const CMeshes* meshes = nullptr;
     std::array<const PreparedTable_t*, kDrawSlotCount> tables{};  // of the pass; nullptr: slot not prepared
     glm::vec3 eye{0.0f};
     bool instancing = true;
@@ -65,12 +73,13 @@ struct BatchInput_t {
 struct BatchCounts_t {
     uint32_t fallbacks = 0;  // drawn with a fallback / error material
     uint32_t notDrawn = 0;   // no pipeline (skipped, stale, not ready)
+    uint32_t lodDraws = 0;   // drawn with a LOD above 0
 };
 
 // Sorts the visible items of one view (or shadow view) by the materials' sort keys (transparent: back to front)
-// and turns equal (pipeline, material, mesh) runs into instanced batches when the material's instanced variant is
-// ready. Instance matrices are appended to `instances`.
-BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const uint32_t> visibleItems, std::vector<Batch_t>& out,
+// and turns runs of equal (pipeline, material, mesh drawn: the LOD's) into instanced batches when the material's
+// instanced variant is ready. Instance matrices are appended to `instances`.
+BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t> visibleItems, std::vector<Batch_t>& out,
                            std::vector<glm::mat4>& instances);
 
 struct RecordContext_t {

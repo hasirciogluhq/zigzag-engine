@@ -11,14 +11,17 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace zigzag {
 
 // Renderer001: the 3D frame (docs/rendering.md). Per frame:
-//   lighting->prepare per view -> one visibility cull for every camera and shadow view -> materials->prepare once
-//   per material pass and variant -> sort + batch per view -> one upload (instances, lines, text) -> per view:
+//   lighting->prepare per view -> one visibility cull for every camera and shadow view -> the items and LOD meshes of
+//   each view -> materials->prepare once per material pass and variant -> sort + batch per view -> one upload
+//   (instances, lines, text) -> per view:
 //   shadow views into lighting's atlas, lighting->upload, the colour pass into a pooled HDR + depth target, postfx
 //   into the view's output.
 class RENDER_API CRenderSystem final : public IRenderer {
@@ -69,6 +72,12 @@ private:
 
     enum class EPassKind : uint8_t { kColor, kShadow };
 
+    // The part of m_viewItems one cull view owns.
+    struct ItemRange_t {
+        size_t first = 0;
+        size_t count = 0;
+    };
+
     bool fail(std::string message);
     [[nodiscard]] bool registerColorPasses();
     void ensureShadowPasses(EGpuFormat format, float biasConstant, float biasSlope);
@@ -76,7 +85,11 @@ private:
     void resolveViews(const std::optional<GpuFrame_t>& frame);
     void prepareLighting();
     void cullViews();
+    void selectViewItems();
+    void selectColorItems(size_t viewIndex);
+    void selectShadowItems(size_t viewIndex, size_t cullView);
     void prepareMaterials(EPassKind kind);
+    void addInstancedMaterials(EPassKind kind, std::vector<MaterialId_t>& ids);
     void buildViewBatches();
     void recordView(View_t& view, size_t index);
     void recordShadows(View_t& view);
@@ -84,7 +97,10 @@ private:
     [[nodiscard]] LightingView_t lightingView(const View_t& view) const;
     [[nodiscard]] bool instancingEnabled() const;
     [[nodiscard]] std::array<const PreparedTable_t*, kDrawSlotCount> tablesOf(EPassKind kind) const;
-    [[nodiscard]] bool visibleIn(const FrameItem_t& item, size_t cullView, uint32_t layerMask) const;
+    // The LOD visibility.dll picked for the item in that view; nullopt: culled.
+    [[nodiscard]] std::optional<uint32_t> lodIn(const FrameItem_t& item, size_t cullView) const;
+    [[nodiscard]] ViewItem_t viewItem(uint32_t index, uint32_t lod) const;
+    [[nodiscard]] std::span<const ViewItem_t> itemsOf(size_t cullView) const;
 
     // the host's modules (not owned)
     IGraphics* m_graphics = nullptr;
@@ -115,12 +131,16 @@ private:
     std::vector<View_t> m_views;
     std::vector<FrameItem_t> m_items;
     std::vector<glm::mat4> m_bones;
+    std::vector<MeshHandle_t> m_lodMeshes;  // FrameItem_t::lodOffset, lodCount
     std::vector<glm::mat4> m_instances;
     std::array<std::array<PreparedTable_t, kDrawSlotCount>, 2> m_tables;
     std::vector<VisibilityView_t> m_cullViews;           // camera views, then every view's shadow views
     std::vector<std::vector<VisibleItem_t>> m_culled;    // per cull view
     std::vector<size_t> m_firstShadowCullView;           // per view: index of its first shadow view in m_cullViews
-    std::vector<uint32_t> m_visibleScratch;
+    std::vector<ViewItem_t> m_viewItems;                 // what every cull view shows, one view after another
+    std::vector<ItemRange_t> m_viewItemRanges;           // per cull view
+    std::vector<uint32_t> m_cameraItems;                 // scratch, per item: its entry in the camera view's range
+    std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> m_staticDraws;  // scratch
     size_t m_lastPreparedView = 0;
 
     RenderCaps_t m_caps;

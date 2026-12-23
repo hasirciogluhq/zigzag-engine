@@ -24,6 +24,8 @@ constexpr char kVarInstancing[] = "render_instancing";
 constexpr size_t kColor = 0;
 constexpr size_t kShadow = 1;
 
+constexpr uint32_t kNotVisible = ~0u;  // m_cameraItems: the camera view does not show the item
+
 constexpr std::array<EMaterialVariant, kDrawSlotCount> kSlotVariants{EMaterialVariant::kNone, EMaterialVariant::kSkinned,
                                                                      EMaterialVariant::kInstanced, EMaterialVariant::kNone};
 
@@ -161,6 +163,9 @@ void CRenderSystem::shutdown() {
     m_views.clear();
     m_items.clear();
     m_bones.clear();
+    m_lodMeshes.clear();
+    m_viewItems.clear();
+    m_viewItemRanges.clear();
     m_instances.clear();
     for (auto& tables : m_tables) {
         for (PreparedTable_t& table : tables) {
@@ -237,6 +242,7 @@ void CRenderSystem::beginFrame(const FrameDesc_t& frame) {
     m_viewDescs.clear();
     m_items.clear();
     m_bones.clear();
+    m_lodMeshes.clear();
     m_lines.clear();
     m_worldText.clear();
 }
@@ -252,16 +258,20 @@ void CRenderSystem::addItem(const DrawItem_t& item) {
         return;
     }
     const size_t boneCount = std::min<size_t>(item.bones.size(), kMaxBones);
+    const size_t lodCount = std::min<size_t>(item.lods.size(), kVisibilityMaxLods - 1);
     m_items.push_back({.mesh = item.mesh,
                        .material = item.material,
                        .transform = item.transform,
                        .visibility = item.visibility,
                        .boneOffset = static_cast<uint32_t>(m_bones.size()),
                        .boneCount = static_cast<uint32_t>(boneCount),
+                       .lodOffset = static_cast<uint32_t>(m_lodMeshes.size()),
+                       .lodCount = static_cast<uint32_t>(lodCount),
                        .layer = item.layer,
                        .castShadow = item.castShadow,
                        .fullscreen = item.fullscreen});
     m_bones.insert(m_bones.end(), item.bones.begin(), item.bones.begin() + static_cast<std::ptrdiff_t>(boneCount));
+    m_lodMeshes.insert(m_lodMeshes.end(), item.lods.begin(), item.lods.begin() + static_cast<std::ptrdiff_t>(lodCount));
 }
 
 void CRenderSystem::submit(std::span<const DrawItem_t> items) {
@@ -401,16 +411,86 @@ void CRenderSystem::cullViews() {
     }
 }
 
-bool CRenderSystem::visibleIn(const FrameItem_t& item, size_t cullView, uint32_t layerMask) const {
-    if (((layerMask >> item.layer) & 1u) == 0) {
-        return false;
-    }
+std::optional<uint32_t> CRenderSystem::lodIn(const FrameItem_t& item, size_t cullView) const {
     if (item.visibility == 0 || item.fullscreen || m_visibility == nullptr || cullView >= m_culled.size()) {
-        return true;
+        return 0;
     }
     const std::vector<VisibleItem_t>& visible = m_culled[cullView];
     const auto found = std::ranges::lower_bound(visible, item.visibility, {}, &VisibleItem_t::handle);
-    return found != visible.end() && found->handle == item.visibility;
+    if (found == visible.end() || found->handle != item.visibility) {
+        return std::nullopt;
+    }
+    return found->lod;
+}
+
+// The item with the mesh of that LOD, or of the nearest finer one that can stand in for the base mesh.
+ViewItem_t CRenderSystem::viewItem(uint32_t index, uint32_t lod) const {
+    const FrameItem_t& item = m_items[index];
+    const GpuMesh_t* base = item.fullscreen ? nullptr : m_meshes.find(item.mesh);
+    if (base == nullptr) {
+        return {.item = index};
+    }
+    for (uint32_t level = std::min(lod, item.lodCount); level > 0; --level) {
+        const GpuMesh_t* mesh = m_meshes.find(m_lodMeshes[item.lodOffset + level - 1]);
+        if (mesh != nullptr && mesh->layout == base->layout) {
+            return {.mesh = mesh, .item = index, .lod = level};
+        }
+    }
+    return {.mesh = base, .item = index};
+}
+
+std::span<const ViewItem_t> CRenderSystem::itemsOf(size_t cullView) const {
+    const ItemRange_t& range = m_viewItemRanges[cullView];
+    return std::span{m_viewItems}.subspan(range.first, range.count);
+}
+
+// What every camera and shadow view shows, and with which mesh.
+void CRenderSystem::selectViewItems() {
+    m_viewItems.clear();
+    m_viewItemRanges.assign(m_cullViews.size(), {});
+    for (size_t index = 0; index < m_views.size(); ++index) {
+        selectColorItems(index);
+        for (size_t s = 0; s < m_views[index].lighting.shadowViews.size(); ++s) {
+            selectShadowItems(index, m_firstShadowCullView[index] + s);
+        }
+    }
+}
+
+void CRenderSystem::selectColorItems(size_t viewIndex) {
+    const uint32_t layerMask = m_views[viewIndex].desc.layerMask;
+    const size_t first = m_viewItems.size();
+    m_cameraItems.assign(m_items.size(), kNotVisible);
+    for (uint32_t i = 0; i < m_items.size(); ++i) {
+        if (((layerMask >> m_items[i].layer) & 1u) == 0) {
+            continue;
+        }
+        if (const std::optional<uint32_t> lod = lodIn(m_items[i], viewIndex)) {
+            m_cameraItems[i] = static_cast<uint32_t>(m_viewItems.size());
+            m_viewItems.push_back(viewItem(i, *lod));
+        } else {
+            ++m_stats.culled;
+        }
+    }
+    m_viewItemRanges[viewIndex] = {.first = first, .count = m_viewItems.size() - first};
+    m_stats.visible += static_cast<uint32_t>(m_viewItems.size() - first);
+}
+
+// An item the camera view shows casts the shadow of the mesh drawn there; any other one uses the shadow view's LOD.
+// Follows selectColorItems() of the same view (m_cameraItems).
+void CRenderSystem::selectShadowItems(size_t viewIndex, size_t cullView) {
+    const uint32_t layerMask = m_views[viewIndex].desc.layerMask;
+    const size_t first = m_viewItems.size();
+    for (uint32_t i = 0; i < m_items.size(); ++i) {
+        const FrameItem_t& item = m_items[i];
+        if (!item.castShadow || item.fullscreen || ((layerMask >> item.layer) & 1u) == 0) {
+            continue;
+        }
+        if (const std::optional<uint32_t> lod = lodIn(item, cullView)) {
+            const ViewItem_t chosen = m_cameraItems[i] != kNotVisible ? m_viewItems[m_cameraItems[i]] : viewItem(i, *lod);
+            m_viewItems.push_back(chosen);
+        }
+    }
+    m_viewItemRanges[cullView] = {.first = first, .count = m_viewItems.size() - first};
 }
 
 // One IMaterials::prepare per variant for every material of the frame (never one call per object).
@@ -421,7 +501,6 @@ void CRenderSystem::prepareMaterials(EPassKind kind) {
         table.prepared.clear();
     }
     const bool shadow = kind == EPassKind::kShadow;
-    std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> staticDraws;
     for (const FrameItem_t& item : m_items) {
         if (shadow && (item.fullscreen || !item.castShadow)) {
             continue;
@@ -434,23 +513,12 @@ void CRenderSystem::prepareMaterials(EPassKind kind) {
         if (mesh == nullptr) {
             continue;
         }
-        if (mesh->layout == EVertexLayout::kPosNormalUvSkin) {
-            tables[slotIndex(EDrawSlot::kSkinned)].ids.push_back(item.material);
-        } else {
-            tables[slotIndex(EDrawSlot::kStatic)].ids.push_back(item.material);
-            staticDraws.emplace_back(item.material, mesh);
-        }
+        // Every LOD has the base mesh's layout (viewItem), so one variant serves them all.
+        const bool skinned = mesh->layout == EVertexLayout::kPosNormalUvSkin;
+        tables[slotIndex(skinned ? EDrawSlot::kSkinned : EDrawSlot::kStatic)].ids.push_back(item.material);
     }
-    // The instanced variant only for materials drawn more than once with one mesh.
     if (instancingEnabled()) {
-        std::ranges::sort(staticDraws, [](const auto& a, const auto& b) {
-            return std::tie(a.first.index, a.first.generation, a.second) < std::tie(b.first.index, b.first.generation, b.second);
-        });
-        for (size_t i = 1; i < staticDraws.size(); ++i) {
-            if (staticDraws[i] == staticDraws[i - 1]) {
-                tables[slotIndex(EDrawSlot::kInstanced)].ids.push_back(staticDraws[i].first);
-            }
-        }
+        addInstancedMaterials(kind, tables[slotIndex(EDrawSlot::kInstanced)].ids);
     }
     for (size_t slot = 0; slot < kDrawSlotCount; ++slot) {
         PreparedTable_t& table = tables[slot];
@@ -463,46 +531,48 @@ void CRenderSystem::prepareMaterials(EPassKind kind) {
     }
 }
 
+// The instanced variant only for materials one view draws more than once with one mesh (the LOD's mesh).
+void CRenderSystem::addInstancedMaterials(EPassKind kind, std::vector<MaterialId_t>& ids) {
+    const bool shadow = kind == EPassKind::kShadow;
+    const size_t first = shadow ? m_views.size() : 0;
+    const size_t end = shadow ? m_cullViews.size() : m_views.size();
+    for (size_t cullView = first; cullView < end; ++cullView) {
+        m_staticDraws.clear();
+        for (const ViewItem_t& visible : itemsOf(cullView)) {
+            if (visible.mesh != nullptr && visible.mesh->layout == EVertexLayout::kPosNormalUv) {
+                m_staticDraws.emplace_back(m_items[visible.item].material, visible.mesh);
+            }
+        }
+        std::ranges::sort(m_staticDraws, [](const auto& a, const auto& b) {
+            return std::tie(a.first.index, a.first.generation, a.second) < std::tie(b.first.index, b.first.generation, b.second);
+        });
+        for (size_t i = 1; i < m_staticDraws.size(); ++i) {
+            if (m_staticDraws[i] == m_staticDraws[i - 1]) {
+                ids.push_back(m_staticDraws[i].first);
+            }
+        }
+    }
+}
+
 // Per view: the colour batches of the items it shows and the batches of each of its shadow views.
 void CRenderSystem::buildViewBatches() {
     m_instances.clear();
     const bool instancing = instancingEnabled();
     for (size_t index = 0; index < m_views.size(); ++index) {
         View_t& view = m_views[index];
-        const uint32_t layerMask = view.desc.layerMask;
         view.color.clear();
         view.shadows.assign(view.lighting.shadowViews.size(), {});
 
-        m_visibleScratch.clear();
-        for (uint32_t i = 0; i < m_items.size(); ++i) {
-            const FrameItem_t& item = m_items[i];
-            if (((layerMask >> item.layer) & 1u) == 0) {
-                continue;
-            }
-            if (visibleIn(item, index, layerMask)) {
-                m_visibleScratch.push_back(i);
-            } else {
-                ++m_stats.culled;
-            }
-        }
-        m_stats.visible += static_cast<uint32_t>(m_visibleScratch.size());
-        BatchInput_t input{.items = m_items, .meshes = &m_meshes, .tables = tablesOf(EPassKind::kColor), .eye = view.eye, .instancing = instancing};
-        const BatchCounts_t counts = buildBatches(input, m_visibleScratch, view.color, m_instances);
+        BatchInput_t input{.items = m_items, .tables = tablesOf(EPassKind::kColor), .eye = view.eye, .instancing = instancing};
+        const BatchCounts_t counts = buildBatches(input, itemsOf(index), view.color, m_instances);
         m_stats.fallbacks += counts.fallbacks;
         m_stats.notDrawn += counts.notDrawn;
+        m_stats.lodDraws += counts.lodDraws;
 
         input.tables = tablesOf(EPassKind::kShadow);
         for (size_t s = 0; s < view.lighting.shadowViews.size(); ++s) {
-            m_visibleScratch.clear();
-            const size_t cullView = m_firstShadowCullView[index] + s;
-            for (uint32_t i = 0; i < m_items.size(); ++i) {
-                const FrameItem_t& item = m_items[i];
-                if (item.castShadow && !item.fullscreen && visibleIn(item, cullView, layerMask)) {
-                    m_visibleScratch.push_back(i);
-                }
-            }
             input.eye = view.lighting.shadowViews[s].eye;
-            std::ignore = buildBatches(input, m_visibleScratch, view.shadows[s], m_instances);
+            std::ignore = buildBatches(input, itemsOf(m_firstShadowCullView[index] + s), view.shadows[s], m_instances);
         }
     }
 }
@@ -651,6 +721,7 @@ void CRenderSystem::endFrame() {
     if (!m_views.empty()) {
         prepareLighting();
         cullViews();
+        selectViewItems();
         prepareMaterials(EPassKind::kColor);
         const auto withShadows = std::ranges::find_if(m_views, [](const View_t& view) { return !view.lighting.shadowViews.empty(); });
         if (withShadows != m_views.end()) {
@@ -683,6 +754,7 @@ void CRenderSystem::endFrame() {
     m_viewDescs.clear();
     m_items.clear();
     m_bones.clear();
+    m_lodMeshes.clear();
     m_lines.clear();
     m_worldText.clear();
 }

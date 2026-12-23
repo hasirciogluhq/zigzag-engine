@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/interface/i_shader_compiler.hpp"
+#include "engine/interface/shader_types.hpp"
 
 #include <cstdint>
 #include <span>
@@ -11,6 +11,7 @@
 namespace zigzag {
 
 class ICompression;
+class IShaderCompiler;
 class IVars;
 
 // shaders.dll interface: the shader library every drawing module asks. Names -> bytecode + reflection, variants
@@ -24,8 +25,9 @@ class IVars;
 //       const ShaderBytecode_t* code = shaders->bytecode(id, EShaderTarget::kMsl);   // the target of the device
 //       const ShaderReflection_t* info = shaders->reflection(id);                    // counts for SDL_CreateGPUShader
 //   }
+// makeGpuShader() (gpu_shader.hpp) does that last step: a ready shader -> an IGraphics shader object.
 // Sources are "shaders/<name>.hlsl" read through files.dll; an #include "x.hlsli" is looked up next to the including
-// file first, then under "shaders/". Binding conventions (register spaces, slots): i_shader_compiler.hpp.
+// file first, then under "shaders/". Binding conventions (register spaces, slots): shader_types.hpp.
 //
 // Threads: every call is for the main thread. Compiling and cache reads run as jobs on threads.dll; their results
 // (and changed files) are applied inside pump(), so bytecode never changes between two pump() calls.

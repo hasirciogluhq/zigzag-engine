@@ -1,3 +1,4 @@
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/i_lighting.hpp"
@@ -434,7 +435,7 @@ protected:
         }
         deviceUp = true;
         vars = factory->createVars();
-        shaders->initialize({.compiler = compiler, .targets = {shaderTarget(graphics->capabilities().shaderFormat)}});
+        shaders->initialize({.compiler = compiler, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
     }
 
     static void TearDownTestSuite() {
@@ -454,15 +455,6 @@ protected:
             GTEST_SKIP() << skipReason;
         }
         ASSERT_TRUE(lighting->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) << lighting->lastError();
-    }
-
-    static EShaderTarget shaderTarget(EGpuShaderFormat format) {
-        switch (format) {
-            case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-            case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-            case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-        }
-        return EShaderTarget::kSpirv;
     }
 
     // Pumps like a host's frame loop until every shader is ready (true) or one failed.
@@ -493,20 +485,10 @@ protected:
     }
 
     static GpuShaderHandle_t makeShader(ShaderId_t id, EShaderStage stage) {
-        const EGpuShaderFormat format = graphics->capabilities().shaderFormat;
-        const ShaderBytecode_t* code = shaders->bytecode(id, shaderTarget(format));
-        const ShaderReflection_t* reflection = shaders->reflection(id);
-        if (code == nullptr || reflection == nullptr) {
-            return {};
-        }
-        return graphics->createShader({.stage = stage,
-                                       .format = format,
-                                       .code = std::as_bytes(std::span(code->bytes)),
-                                       .entryPoint = code->entry.c_str(),
-                                       .uniformBufferCount = reflection->uniformBufferCount(),
-                                       .samplerCount = reflection->samplerCount(),
-                                       .storageBufferCount = reflection->storageBufferCount(),
-                                       .debugName = "lighting test"});
+        std::string error;
+        const GpuShaderHandle_t shader = makeGpuShader(*graphics, *shaders, id, stage, "lighting test", error);
+        EXPECT_TRUE(shader.valid()) << error;
+        return shader;
     }
 
     static GpuBufferHandle_t quad(float x0, float x1, float y, float z0, float z1) {

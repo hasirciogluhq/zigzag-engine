@@ -1,4 +1,5 @@
 #include "engine/render/render_resources.hpp"
+#include "engine/interface/gpu_shader.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -24,38 +25,6 @@ glm::vec3 boundsCenter(std::span<const std::byte> vertices, uint32_t stride) {
         high = glm::max(high, position);
     }
     return (low + high) * 0.5f;
-}
-
-EShaderTarget shaderTarget(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
-
-GpuShaderHandle_t createShader(IGraphics& graphics, IShaders& shaders, ShaderId_t id, EShaderStage stage, const std::string& name,
-                               std::string& error) {
-    const EGpuShaderFormat format = graphics.capabilities().shaderFormat;
-    const ShaderBytecode_t* code = shaders.bytecode(id, shaderTarget(format));
-    const ShaderReflection_t* reflection = shaders.reflection(id);
-    if (code == nullptr || reflection == nullptr) {
-        error = "render: " + name + ": no bytecode for this device's shader format";
-        return {};
-    }
-    const GpuShaderHandle_t shader = graphics.createShader({.stage = stage,
-                                                            .format = format,
-                                                            .code = std::as_bytes(std::span{code->bytes}),
-                                                            .entryPoint = code->entry.c_str(),
-                                                            .uniformBufferCount = reflection->uniformBufferCount(),
-                                                            .samplerCount = reflection->samplerCount(),
-                                                            .storageBufferCount = reflection->storageBufferCount(),
-                                                            .debugName = name.c_str()});
-    if (!shader.valid()) {
-        error = "render: " + name + ": " + graphics.lastError();
-    }
-    return shader;
 }
 
 }  // namespace
@@ -205,9 +174,11 @@ bool CShaderPair::update(IGraphics& graphics, IShaders& shaders, bool& changed, 
         }
         return have;  // still compiling (or failed): keep what there is, never wait
     }
-    const GpuShaderHandle_t newVertex = createShader(graphics, shaders, m_vertexId, EShaderStage::kVertex, m_name, error);
-    const GpuShaderHandle_t newFragment = createShader(graphics, shaders, m_fragmentId, EShaderStage::kFragment, m_name, error);
+    std::string reason;
+    const GpuShaderHandle_t newVertex = makeGpuShader(graphics, shaders, m_vertexId, EShaderStage::kVertex, m_name.c_str(), reason);
+    const GpuShaderHandle_t newFragment = makeGpuShader(graphics, shaders, m_fragmentId, EShaderStage::kFragment, m_name.c_str(), reason);
     if (!newVertex.valid() || !newFragment.valid()) {
+        error = "render: " + m_name + ": " + reason;
         graphics.destroy(newVertex);
         graphics.destroy(newFragment);
         m_vertexVersion = vertex.version;  // not retried every frame; the next hot reload tries again

@@ -75,7 +75,7 @@ struct Style_t {
     std::optional<bool> ellipsis;
 
     std::optional<GuiTransform_t> transform;
-    uint32_t transitions = 0;  // index + 1 into CGui::m_transitionSets, 0 = none
+    uint32_t transitions = 0;  // index + 1 into CGuiAnimations::m_transitionSets, 0 = none
 };
 
 // Bits of Widget_t::flags.
@@ -89,8 +89,8 @@ enum EWidgetFlag : uint32_t {
     kFlagStyleDirty = 1u << 6,  // resolve again in the next update
     kFlagListRow = 1u << 7,     // made by a list
     kFlagOverlay = 1u << 8,     // drawn and hit last, unclipped (an open tooltip)
-    kFlagAnimated = 1u << 9,    // has transition tracks or playing keyframe animations (m_tracks / m_playing)
-    kFlagBound = 1u << 10,      // has bindings (m_bindings)
+    kFlagAnimated = 1u << 9,    // has transition tracks or playing keyframe animations (CGuiAnimations)
+    kFlagBound = 1u << 10,      // has bindings (CGuiBindings)
     kFlagResolved = 1u << 11,   // resolved at least once (transitions start only after that)
     kFlagNavWrap = 1u << 12,    // directional navigation wraps inside this container
 };
@@ -328,6 +328,90 @@ struct AtlasPage_t {
     uint32_t version = 0;  // the TextAtlasPage_t::version last uploaded
 };
 
+// The three parts of CGui with a state of their own. CGui owns one of each and passes itself in; none keeps a pointer
+// back. Widgets are indices, entries are flat arrays searched only for widgets flagged kFlagAnimated / kFlagBound.
+
+// Transitions and keyframe animations (gui_animation.cpp).
+class CGuiAnimations {
+public:
+    void define(CGui& gui, std::string_view name, std::span<const GuiKeyframe_t> keys);
+    [[nodiscard]] bool play(CGui& gui, WidgetId_t widget, std::string_view name, const GuiPlay_t& play);
+    void stop(CGui& gui, WidgetId_t widget, std::string_view name);
+    [[nodiscard]] bool animating(const CGui& gui, WidgetId_t widget) const;
+
+    [[nodiscard]] uint32_t addTransitions(std::span<const GuiTransition_t> transitions);  // -> Style_t::transitions
+    [[nodiscard]] std::span<const GuiTransition_t> transitions(uint32_t set) const;        // empty for 0
+
+    void advance(CGui& gui, float dt);
+    // old: what was shown; s: the new resolved style, becomes what is shown (transitions and keyframes on top).
+    void apply(CGui& gui, uint32_t widget, const Style_t& old, Style_t& s);
+    void dropFinishedTracks();
+    void forget(uint32_t widget);  // the widget is destroyed
+    void clear();
+    [[nodiscard]] uint32_t running() const { return static_cast<uint32_t>(m_tracks.size() + m_playing.size()); }
+
+private:
+    std::vector<std::vector<GuiTransition_t>> m_transitionSets;  // Style_t::transitions points here
+    std::vector<Track_t> m_tracks;
+    std::vector<Animation_t> m_animations;
+    std::vector<Playing_t> m_playing;
+};
+
+// Models, the bindings to them, and the translation of "#key" texts (gui_binding.cpp).
+class CGuiBindings {
+public:
+    void setValue(std::string_view model, std::string_view key, const GuiValue_t& value);
+    [[nodiscard]] std::optional<GuiValue_t> modelValue(std::string_view model, std::string_view key) const;
+    void setRowCount(std::string_view model, int64_t count);
+    void setRowValue(std::string_view model, int64_t row, std::string_view key, const GuiValue_t& value);
+    [[nodiscard]] std::optional<GuiValue_t> rowValue(std::string_view model, int64_t row, std::string_view key) const;
+
+    [[nodiscard]] bool bind(CGui& gui, WidgetId_t widget, EGuiBind what, std::string_view model, std::string_view key,
+                            std::string_view format);
+    void unbind(const CGui& gui, WidgetId_t widget, EGuiBind what);
+    void writeBack(const CGui& gui, uint32_t widget, EGuiBind what);
+    void forget(uint32_t widget);  // the widget is destroyed
+
+    [[nodiscard]] bool dirty() const { return m_dirty; }
+    void markDirty() { m_dirty = true; }
+    [[nodiscard]] uint32_t apply(CGui& gui);  // how many bindings were written
+
+    void setTranslate(GuiTranslateFn fn, void* user);
+    [[nodiscard]] std::string translated(std::string_view text) const;  // "#key" -> the game's text
+    void retranslateFormats();
+    void clear();
+
+private:
+    std::vector<Model_t> m_models;
+    std::vector<Binding_t> m_bindings;
+    uint64_t m_valueVersion = 0;  // stamps every model change
+    bool m_dirty = false;
+    GuiTranslateFn m_translate = nullptr;
+    void* m_translateUser = nullptr;
+};
+
+// Screen files and style sheets: requests, load jobs, hot reload (gui_files.cpp).
+class CGuiFiles {
+public:
+    [[nodiscard]] uint32_t loadScreen(const CGui& gui, std::string_view path, WidgetId_t parent);
+    [[nodiscard]] uint32_t loadStyleSheet(std::string_view path);
+    [[nodiscard]] WidgetId_t screenWidget(uint32_t request) const;
+    void unload(CGui& gui, uint32_t request);
+    void pump(CGui& gui);  // finished loads, watched file changes
+    void setHotReload(bool on) { m_hotReload = on; }
+    void clear();  // stops watching; jobs still running are dropped when they finish
+
+private:
+    void startLoad(Request_t& request);
+    void applyLoad(CGui& gui, const std::shared_ptr<LoadResult_t>& result);
+
+    std::vector<Request_t> m_requests;
+    std::vector<std::shared_ptr<LoadResult_t>> m_loaded;  // finished jobs, applied in pump()
+    uint32_t m_nextRequest = 1;
+    uint32_t m_epoch = 0;  // clear() moves it on: results of an older epoch are dropped
+    bool m_hotReload = false;
+};
+
 class CGui final : public IGui {
 public:
     ~CGui() override;
@@ -486,6 +570,7 @@ public:
     [[nodiscard]] float px(const Len_t& length, float scale) const;  // kDp / theme var -> pixels
     [[nodiscard]] uint32_t color(const std::optional<Col_t>& c, uint32_t fallback) const;
     void pushEvent(GuiEvent_t event, uint32_t widget);
+    void pushEvent(GuiEvent_t event);  // as it is (screen loads: no widget's name or user data)
     [[nodiscard]] bool isAncestor(uint32_t ancestor, uint32_t widget) const;  // or equal
     [[nodiscard]] bool effectivelyVisible(uint32_t widget) const;
     [[nodiscard]] bool effectivelyEnabled(uint32_t widget) const;
@@ -498,27 +583,14 @@ public:
     void markAllStyles();
     void resetClass(std::string_view name);  // clears every state of a class (a reloaded style sheet defines it anew)
     [[nodiscard]] bool classExists(std::string_view name) const;
-
-    // animation (gui_animation.cpp)
-    // old: what was shown; s: the new resolved style, becomes what is shown (transitions and keyframes on top).
-    void applyAnimations(uint32_t widget, const Style_t& old, Style_t& s);
-    void advanceAnimations(float dt);
-    void dropFinishedTracks();
-    void forgetAnimations(uint32_t widget);  // the widget is destroyed
+    [[nodiscard]] bool themeExists(std::string_view name) const;
 
     // binding and text sources (gui_binding.cpp)
-    [[nodiscard]] bool applyBindings();  // true: something was written
     void writeBack(uint32_t widget, EGuiBind what);  // a two-way widget changed by the user
-    void forgetBindings(uint32_t widget);
-    [[nodiscard]] std::string translated(std::string_view text) const;  // "#key" -> the game's text
-    [[nodiscard]] static bool isTextKey(std::string_view text);
     void setTextInternal(uint32_t widget, std::string_view utf8);
     void setTextSource(uint32_t widget, std::string_view utf8);  // setText: "#key" handling, then setTextInternal
 
     // files (gui_files.cpp)
-    void pumpFiles();  // finished loads, watched file changes
-    void startLoad(Request_t& request);
-    void applyLoad(const std::shared_ptr<LoadResult_t>& result);
     void buildRow(uint32_t row, const ScreenNode_t& node);  // a list row from its template
 
     // transforms (gui_draw.cpp)
@@ -603,10 +675,28 @@ public:
     [[nodiscard]] uint32_t fade(uint32_t rgba) const;  // applies the current opacity
     void uploadAtlas();
 
-    // Public for the type tables (one module, one class: no accessors in between).
+    // Public: the widget type tables and the free functions of the .cpp files use these directly (no accessors in
+    // between). Widgets themselves are reached through at().
+    std::vector<Extra_t> m_extras;
+    IText* m_text = nullptr;
+    DrawState_t m_draw;
+    glm::vec2 m_pointer{0.0f};  // target pixels, or root space of m_pointerRoot
+    uint32_t m_hovered = kNone;
+    uint32_t m_focused = kNone;
+    uint32_t m_openDropdown = kNone;
+    GuiModifiers_t m_modifiers = 0;
+    std::vector<uint32_t> m_path;  // scratch: ancestors of a target (reused, no allocation per event)
+    float m_caretBlink = 0.5f;     // seconds per phase, 0 = no blink
+    float m_caretTime = 0.0f;
+    bool m_caretOn = true;
+
+private:
+    CGuiAnimations m_animations;
+    CGuiBindings m_bindings;
+    CGuiFiles m_files;
+
     std::vector<Widget_t> m_widgets;
     std::vector<uint32_t> m_free;
-    std::vector<Extra_t> m_extras;
     std::vector<uint32_t> m_freeExtras;
     std::vector<Root_t> m_roots;
     std::vector<Style_t> m_styles;
@@ -617,30 +707,9 @@ public:
     std::vector<float> m_themeSizes;
     std::vector<std::string> m_fontNames;      // index 0 = the default family ("")
     std::vector<FamilyId_t> m_fontFamilies;    // parallel to m_fontNames; kNoFamily = not registered (default used)
-    std::vector<std::vector<GuiTransition_t>> m_transitionSets;  // Style_t::transitions points here
     std::vector<Theme_t> m_themes;
     std::string m_theme;
     std::deque<GuiEvent_t> m_events;
-
-    // animation
-    std::vector<Track_t> m_tracks;
-    std::vector<Animation_t> m_animations;
-    std::vector<Playing_t> m_playing;
-
-    // binding and localization
-    std::vector<Model_t> m_models;
-    std::vector<Binding_t> m_bindings;
-    uint64_t m_valueVersion = 0;  // stamps every model change
-    bool m_bindingsDirty = false;
-    GuiTranslateFn m_translate = nullptr;
-    void* m_translateUser = nullptr;
-
-    // files
-    std::vector<Request_t> m_requests;
-    std::vector<std::shared_ptr<LoadResult_t>> m_loaded;  // finished jobs, applied in update()
-    uint32_t m_nextRequest = 1;
-    uint32_t m_epoch = 0;  // shutdown() drops jobs still running
-    bool m_hotReload = false;
 
     // navigation and drag and drop
     std::vector<Neighbor_t> m_neighbors;
@@ -650,13 +719,7 @@ public:
     WidgetId_t m_dragVisual;
     glm::vec2 m_dragStart{0.0f};       // root space
 
-    // caret blink
-    float m_caretBlink = 0.5f;  // seconds per phase, 0 = no blink
-    float m_caretTime = 0.0f;
-    bool m_caretOn = true;
-
     IDraw2D* m_draw2d = nullptr;
-    IText* m_text = nullptr;
     IVars* m_vars = nullptr;
     IPlatform* m_platform = nullptr;
     std::string m_error;
@@ -668,10 +731,8 @@ public:
     bool m_debugBounds = false;
 
     // pointer
-    glm::vec2 m_pointer{0.0f};       // target pixels, or root space of m_pointerRoot
     uint32_t m_pointerRoot = kNone;  // pointerMoveInRoot: the only root that sees the pointer
     bool m_pointerKnown = false;
-    uint32_t m_hovered = kNone;
     uint32_t m_pressed = kNone;   // holds the pointer (capture) until release
     uint32_t m_pressTarget = kNone;
     glm::vec2 m_pressPoint{0.0f};
@@ -680,10 +741,6 @@ public:
     bool m_dragThumb = false;
     uint32_t m_tooltipOwner = kNone;  // hovered widget (or ancestor) that has a tooltip child
     float m_tooltipTime = 0.0f;
-    GuiModifiers_t m_modifiers = 0;
-    uint32_t m_focused = kNone;
-    uint32_t m_openDropdown = kNone;
-    std::vector<uint32_t> m_path;  // scratch: ancestors of a target (reused, no allocation per event)
     std::vector<uint32_t> m_lists;  // every list widget (virtualization runs over these only)
     struct Bind_t {
         uint32_t list = kNone;
@@ -694,7 +751,6 @@ public:
     std::vector<Bind_t> m_binds;  // scratch: rows to fill, run after the rows are placed
 
     // drawing
-    DrawState_t m_draw;
     std::vector<AtlasPage_t> m_atlas;
     uint32_t m_atlasGeneration = 0;
     bool m_textUsed = false;  // a text layout ran since the last atlas upload
@@ -711,6 +767,8 @@ public:
 // Type names of screen files and describe() (gui_tree.cpp).
 [[nodiscard]] std::string_view typeName(EWidget type);
 [[nodiscard]] std::optional<EWidget> typeFromName(std::string_view name);
+// "#key", but not "##literal" (gui_binding.cpp).
+[[nodiscard]] bool isTextKey(std::string_view text);
 // Property names of style sheets and describe() (gui_animation.cpp).
 [[nodiscard]] std::string_view propertyName(EGuiProperty property);
 [[nodiscard]] std::optional<EGuiProperty> propertyFromName(std::string_view name);

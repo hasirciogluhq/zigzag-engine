@@ -1,3 +1,4 @@
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_draw2d.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
@@ -89,7 +90,7 @@ protected:
             return;
         }
         deviceUp = true;
-        shaders->initialize({.compiler = compiler, .targets = {shaderTarget(graphics->capabilities().shaderFormat)}});
+        shaders->initialize({.compiler = compiler, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
         if (!draw2d->initialize({.graphics = graphics, .shaders = shaders})) {
             skipReason = "draw2d initialize failed: " + draw2d->lastError();
             return;
@@ -123,15 +124,6 @@ protected:
         if (target.valid()) {
             graphics->destroy(target);
         }
-    }
-
-    static EShaderTarget shaderTarget(EGpuShaderFormat format) {
-        switch (format) {
-            case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-            case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-            case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-        }
-        return EShaderTarget::kSpirv;
     }
 
     // The same name + options give the same id draw2d got.

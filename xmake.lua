@@ -64,7 +64,7 @@ end
 -- ENGINE (src/engine/): every module is a shared library behind an interface. No game code, no executables.
 -- ===========================================================================
 
--- The one static lib: CreateInterface registry (must be local to each module), CModule (dlopen), engine interfaces.
+-- Static: CreateInterface registry (must be local to each module), CModule (dlopen), engine interfaces.
 target("interface")
     set_kind("static")
     set_targetdir(enginedir)
@@ -85,6 +85,17 @@ target("core")
     add_headerfiles("src/engine/core/**.hpp")
     add_packages("glm", {public = true})
     engine_rpath()
+
+-- The host library: what every executable does the same way (services, modules by name, session transports, wiring of
+-- the drawing modules). Static: log, threads, files and the module registry are bound per linked binary, so this code
+-- must live inside the executable that uses it. Optional; no module links it.
+target("host")
+    set_kind("static")
+    set_targetdir(enginedir)
+    add_deps("interface", "core", {public = true})
+    add_files("src/engine/host/*.cpp")
+    add_headerfiles("src/engine/host/*.hpp")
+    add_packages("glm", {public = true})
 
 -- Files: the virtual file system (mounts, reading, writing, watching). Interface: Files001.
 -- Hosts start it after the thread pool; other modules bind through BindFiles.
@@ -394,7 +405,7 @@ target("unit_tests")
 target("e2e_tests")
     set_kind("binary")
     set_targetdir(testdir)
-    add_deps("core", "interface")
+    add_deps("core", "interface", "host")
     add_deps("log", "network", "platform", "render", "particles", "assets", "audio", "physics", "vars", "replication", "engine",
              "crypto", "secrets", "threads", "files", "compression", "animation", "world", "visibility",
              "graphics", "shadercompiler", "shaders", "text", "draw2d", "materials", "lighting", "postfx", "gui", "debugui",

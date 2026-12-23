@@ -933,7 +933,17 @@ struct PendingNeighbor_t {
 // Requests
 // ---------------------------------------------------------------------------
 uint32_t CGui::loadScreen(std::string_view path, WidgetId_t parent) {
-    if (!m_initialized || !files::isSafePath(path) || resolve(parent) == kNone) {
+    return m_initialized ? m_files.loadScreen(*this, path, parent) : 0;
+}
+
+uint32_t CGui::loadStyleSheet(std::string_view path) { return m_initialized ? m_files.loadStyleSheet(path) : 0; }
+
+WidgetId_t CGui::screenWidget(uint32_t request) const { return m_files.screenWidget(request); }
+
+void CGui::unloadScreen(uint32_t request) { m_files.unload(*this, request); }
+
+uint32_t CGuiFiles::loadScreen(const CGui& gui, std::string_view path, WidgetId_t parent) {
+    if (!files::isSafePath(path) || gui.resolve(parent) == kNone) {
         return 0;
     }
     Request_t& r = m_requests.emplace_back(Request_t{.id = m_nextRequest++, .path = std::string{path}, .parent = parent});
@@ -941,8 +951,8 @@ uint32_t CGui::loadScreen(std::string_view path, WidgetId_t parent) {
     return r.id;
 }
 
-uint32_t CGui::loadStyleSheet(std::string_view path) {
-    if (!m_initialized || !files::isSafePath(path)) {
+uint32_t CGuiFiles::loadStyleSheet(std::string_view path) {
+    if (!files::isSafePath(path)) {
         return 0;
     }
     Request_t& r = m_requests.emplace_back(Request_t{.id = m_nextRequest++, .path = std::string{path}, .sheetOnly = true});
@@ -950,17 +960,17 @@ uint32_t CGui::loadStyleSheet(std::string_view path) {
     return r.id;
 }
 
-WidgetId_t CGui::screenWidget(uint32_t request) const {
+WidgetId_t CGuiFiles::screenWidget(uint32_t request) const {
     const auto found = std::ranges::find(m_requests, request, &Request_t::id);
     return found == m_requests.end() ? WidgetId_t{} : found->top;
 }
 
-void CGui::unloadScreen(uint32_t request) {
+void CGuiFiles::unload(CGui& gui, uint32_t request) {
     const auto found = std::ranges::find(m_requests, request, &Request_t::id);
     if (found == m_requests.end()) {
         return;
     }
-    destroy(found->top);
+    gui.destroy(found->top);
     if (IFiles* fileSystem = files::get()) {
         for (WatchId_t watch : found->watches) {
             fileSystem->unwatch(watch);
@@ -969,7 +979,21 @@ void CGui::unloadScreen(uint32_t request) {
     m_requests.erase(found);  // a job still running finds no request and is dropped
 }
 
-void CGui::startLoad(Request_t& request) {
+void CGuiFiles::clear() {
+    if (IFiles* fileSystem = files::get()) {
+        for (const Request_t& request : m_requests) {
+            for (WatchId_t watch : request.watches) {
+                fileSystem->unwatch(watch);
+            }
+        }
+    }
+    m_requests.clear();
+    m_loaded.clear();
+    ++m_epoch;  // load jobs still running are dropped when they finish
+}
+
+// The job touches only its result; `this` is used on the main thread (the module's one CGui outlives every job).
+void CGuiFiles::startLoad(Request_t& request) {
     auto result = std::make_shared<LoadResult_t>();
     result->request = request.id;
     result->ticket = ++request.ticket;
@@ -982,12 +1006,12 @@ void CGui::startLoad(Request_t& request) {
                        });
 }
 
-void CGui::pumpFiles() {
+void CGuiFiles::pump(CGui& gui) {
     if (!m_loaded.empty()) {
         const std::vector<std::shared_ptr<LoadResult_t>> loaded = std::move(m_loaded);
         m_loaded.clear();
         for (const std::shared_ptr<LoadResult_t>& result : loaded) {
-            applyLoad(result);
+            applyLoad(gui, result);
         }
     }
     IFiles* fileSystem = files::get();
@@ -1089,16 +1113,16 @@ void CGui::buildRow(uint32_t row, const ScreenNode_t& node) {
     }
 }
 
-void CGui::applyLoad(const std::shared_ptr<LoadResult_t>& result) {
+void CGuiFiles::applyLoad(CGui& gui, const std::shared_ptr<LoadResult_t>& result) {
     const auto found = std::ranges::find(m_requests, result->request, &Request_t::id);
     if (found == m_requests.end() || found->ticket != result->ticket) {
         return;  // unloaded, or a newer load is on its way
     }
     Request_t& r = *found;
     const uint32_t id = r.id;
-    auto failed = [this, id](const std::string& error) {
+    auto failed = [&gui, id](const std::string& error) {
         ZIGZAG_LOG_WARN("gui", "{}", error);
-        m_events.push_back(GuiEvent_t{.type = EGuiEvent::kScreenFailed, .index = id, .text = error});
+        gui.pushEvent(GuiEvent_t{.type = EGuiEvent::kScreenFailed, .index = id, .text = error});
     };
     // Watch what was read (a file that failed to parse keeps its watches, so fixing it reloads).
     if (IFiles* fileSystem = files::get(); fileSystem != nullptr && (result->error.empty() || r.watches.empty()) &&
@@ -1131,13 +1155,13 @@ void CGui::applyLoad(const std::shared_ptr<LoadResult_t>& result) {
         });
     };
     for (std::string_view name : used) {
-        if (!classExists(name) && !definedInFiles(name)) {
+        if (!gui.classExists(name) && !definedInFiles(name)) {
             failed(std::format("{}: unknown class \"{}\"", r.path, name));
             return;
         }
     }
     for (const SheetDoc_t& s : doc.sheets) {
-        const bool known = s.theme.empty() || std::ranges::any_of(m_themes, [&s](const Theme_t& t) { return t.name == s.theme; }) ||
+        const bool known = s.theme.empty() || gui.themeExists(s.theme) ||
                            std::ranges::any_of(doc.sheets, [&s](const SheetDoc_t& o) {
                                return std::ranges::any_of(o.themes, [&s](const Theme_t& t) { return t.name == s.theme; });
                            });
@@ -1146,7 +1170,7 @@ void CGui::applyLoad(const std::shared_ptr<LoadResult_t>& result) {
             return;
         }
     }
-    const uint32_t parent = r.sheetOnly ? kNone : resolve(r.parent);
+    const uint32_t parent = r.sheetOnly ? kNone : gui.resolve(r.parent);
     if (!r.sheetOnly && parent == kNone) {
         failed(r.path + ": the parent widget is gone");
         return;
@@ -1157,59 +1181,59 @@ void CGui::applyLoad(const std::shared_ptr<LoadResult_t>& result) {
     if (reload) {
         for (const SheetDoc_t& s : doc.sheets) {
             for (const SheetClass_t& c : s.classes) {
-                resetClass(c.name);
+                gui.resetClass(c.name);
             }
         }
     }
     for (const SheetDoc_t& s : doc.sheets) {
         for (const Theme_t& t : s.themes) {
-            for (const auto& [name, rgba] : t.colors) defineThemeColor(t.name, name, rgba);
-            for (const auto& [name, dp] : t.sizes) defineThemeSize(t.name, name, dp);
+            for (const auto& [name, rgba] : t.colors) gui.defineThemeColor(t.name, name, rgba);
+            for (const auto& [name, dp] : t.sizes) gui.defineThemeSize(t.name, name, dp);
         }
-        for (const auto& [name, rgba] : s.colors) setThemeColor(name, rgba);
-        for (const auto& [name, dp] : s.sizes) setThemeSize(name, dp);
+        for (const auto& [name, rgba] : s.colors) gui.setThemeColor(name, rgba);
+        for (const auto& [name, dp] : s.sizes) gui.setThemeSize(name, dp);
         for (const SheetClass_t& c : s.classes) {
             for (std::size_t state = 0; state < kGuiStateCount; ++state) {
                 if (c.styles[state].has_value()) {
-                    defineClass(c.name, *c.styles[state], static_cast<EGuiState>(state));
+                    gui.defineClass(c.name, *c.styles[state], static_cast<EGuiState>(state));
                 }
             }
         }
         for (const SheetAnimation_t& a : s.animations) {
-            defineAnimation(a.name, a.keys);
+            gui.defineAnimation(a.name, a.keys);
         }
         if (!s.theme.empty()) {
-            static_cast<void>(setTheme(s.theme));
+            static_cast<void>(gui.setTheme(s.theme));
         }
     }
 
     // The tree: built new; on a reload it takes the old one's place among its siblings.
     if (doc.root) {
         uint32_t order = kNone;
-        if (const uint32_t old = resolve(r.top); old != kNone) {
+        if (const uint32_t old = gui.resolve(r.top); old != kNone) {
             order = 0;
-            for (uint32_t s = m_widgets[old].prev; s != kNone; s = m_widgets[s].prev) {
+            for (uint32_t s = gui.at(old).prev; s != kNone; s = gui.at(s).prev) {
                 ++order;
             }
-            destroyWidget(old);
+            gui.destroyWidget(old);
         }
         std::vector<PendingNeighbor_t> neighbors;
         const std::shared_ptr<const void> owner = result->doc;
-        const uint32_t top = buildNode(*this, *doc.root, parent, owner, &neighbors);
-        r.top = idOf(top);
+        const uint32_t top = buildNode(gui, *doc.root, parent, owner, &neighbors);
+        r.top = gui.idOf(top);
         if (order != kNone) {
-            setOrder(r.top, order);
+            gui.setOrder(r.top, order);
         }
         for (const PendingNeighbor_t& n : neighbors) {
-            const WidgetId_t other = find(n.name, r.top);
+            const WidgetId_t other = gui.find(n.name, r.top);
             if (!other.valid()) {
                 ZIGZAG_LOG_WARN("gui", "{}: neighbor \"{}\" not found", r.path, n.name);
             }
-            setNeighbor(idOf(n.widget), n.direction, other);
+            gui.setNeighbor(gui.idOf(n.widget), n.direction, other);
         }
     }
     r.loaded = true;
-    m_events.push_back(GuiEvent_t{.type = EGuiEvent::kScreenLoaded, .widget = r.top, .index = id, .created = !reload});
+    gui.pushEvent(GuiEvent_t{.type = EGuiEvent::kScreenLoaded, .widget = r.top, .index = id, .created = !reload});
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,8 @@ Two modules:
 | `shaders.dll` | `Shaders001` (`src/engine/interface/i_shaders.hpp`) | The **library**: names → bytecode + reflection, variants, the disk cache, hot reload | Always |
 | `shadercompiler.dll` | `ShaderCompiler001` (`src/engine/interface/i_shader_compiler.hpp`) | The **toolchain**: HLSL → bytecode for one backend + reflection + errors. Stateless, reads no file. | Development builds; a shipped game runs from the cache without it |
 
+The types both share (stage, target, defines, reflection, bytecode, errors) and the binding conventions are in `src/engine/interface/shader_types.hpp`. Include `i_shader_compiler.hpp` only to use `IShaderCompiler` itself.
+
 Sources are HLSL under `assets/shaders/` (`<name>.hlsl`, shared code in `.hlsli`).
 
 ## The toolchain
@@ -60,6 +62,11 @@ if (shaders->state(id).state == EShaderState::kReady) {
 - `initialize` again starts over (every id is forgotten); `setCompiler` changes the compiler for later jobs.
 - `stats()`: shaders, ready / compiling / failed, `compileJobs` (jobs that ran the compiler), `compileErrors`, `cacheHits`, `cacheWrites`, `reloads`.
 
+`src/engine/interface/gpu_shader.hpp` (header only) turns a ready shader into a GPU shader; every drawing module uses it:
+
+- `shaderTargetOf(format)`: the `EShaderTarget` of a device's `GpuCaps_t::shaderFormat` (for `ShadersDesc_t::targets`).
+- `makeGpuShader(graphics, shaders, id, stage, name, error)`: bytecode + reflection → `IGraphics::createShader`. An invalid handle means it failed and `error` says why (no bytecode for the device, or the device's error); the caller adds its own prefix and owns the handle.
+
 Sources are read through `files.dll`: `shaders/<name>.hlsl`; an `#include "x"` is looked up next to the including file, then under `shaders/`.
 
 ## The disk cache
@@ -101,5 +108,7 @@ Things to know when writing one:
 - HLSL `fmod` compiles to a floored modulo (glslang's mapping), not C's truncated one: they differ for negative inputs.
 
 ## Tests
+
+`src/tests/unit/gpu_shader_test.cpp`: `shaderTargetOf` for every format; `makeGpuShader` with fakes (what the device is given, missing bytecode, a device error).
 
 `src/tests/e2e/shaders_test.cpp` (no display): each stage compiles for SPIR-V and MSL; an error reports file and line, also inside an include; defines change the bytecode; the include callback resolves nested includes; reflection matches the source (blocks, members, offsets, slots, inputs); every entry of the fixture `test_shaders_mesh.hlsl` (+ `test_shaders_common.hlsli`, with a `SKINNED` variant) compiles for MSL and SPIR-V; many compiles at once from jobs; the library loads a shader for every target; a missing or broken source fails cleanly; the second load is a cache hit (no compile job); variant keys differ; hot reload swaps, a failed recompile keeps the old shader and reports the error; a changed include reloads its users; without a compiler a cached shader loads and an uncached one fails.

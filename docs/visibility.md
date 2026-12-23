@@ -2,7 +2,7 @@
 
 What can be seen: a world of bounding boxes, culled for any number of views in one call, plus plain spatial queries. Pure CPU on the shared thread pool: no GPU, no window, so a dedicated server can load it for network relevance (who is relevant to whom) as well as a renderer for culling. Interface: `src/engine/interface/i_visibility.hpp`. Implementation: `src/engine/visibility/`.
 
-**`render.dll` does not use it yet**: today everything submitted to the renderer is drawn. Wiring it in is part of the renderer split.
+`render.dll` culls with it: one `cull` per frame for every camera and shadow view, looked up by `DrawItem_t::visibility`, and each view draws the LOD picked here (`DrawItem_t::lods`, [rendering.md](rendering.md)).
 
 ## How to use it
 
@@ -41,7 +41,7 @@ A `VisibilityView_t` is the view-projection matrix (depth 0..1, as everywhere in
 3. its box is not entirely outside one frustum plane (a box near a frustum corner may be kept: conservative),
 4. with `occlusion` on, no occluder hides it (below).
 
-The LOD index is the number of `lodDistances` entries (ascending, 0 ends the list) that `distance * lodBias` has reached, the distance being from the eye to the nearest point of the box.
+The LOD index is the number of `lodDistances` entries (ascending, 0 ends the list) that `distance * lodBias` has reached, the distance being from the eye to the nearest point of the box. It is only a number: the user maps it to a mesh (the 3D renderer: 0 is `DrawItem_t::mesh`, 1, 2, ... are the entries of `DrawItem_t::lods`, a LOD beyond the list draws the last one).
 
 2D uses the same world with flat boxes (`min.z == max.z`) and an orthographic view.
 

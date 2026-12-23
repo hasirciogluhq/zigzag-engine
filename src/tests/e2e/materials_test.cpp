@@ -1,3 +1,4 @@
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/i_materials.hpp"
@@ -62,15 +63,6 @@ GpuVertexLayout_t skinnedLayout() {
     return layout;
 }
 
-EShaderTarget targetOf(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
-
 using Pixel_t = std::array<int, 4>;
 
 void expectNear(const Pixel_t& pixel, const Pixel_t& expected) {
@@ -98,7 +90,7 @@ protected:
         }
         hasGpu = true;
         vars = varsFactory->createVars();
-        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {targetOf(graphics->capabilities().shaderFormat)}});
+        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
         ASSERT_TRUE(materials->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) << materials->lastError();
 
         target = graphics->createTexture({.width = kSize,

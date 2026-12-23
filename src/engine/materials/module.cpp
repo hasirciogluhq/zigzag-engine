@@ -1,4 +1,5 @@
 #include "engine/interface/create_interface.hpp"
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/i_log.hpp"
@@ -131,15 +132,6 @@ MaterialTemplateDesc_t skyDesc() {
 }
 
 // --- small helpers ---
-
-EShaderTarget targetOf(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
 
 bool acceptsVec(EMaterialParamType type) {
     return type == EMaterialParamType::kVec2 || type == EMaterialParamType::kVec3 || type == EMaterialParamType::kVec4;
@@ -315,8 +307,6 @@ public:
         m_desc = desc;
         m_graphics = desc.graphics;
         m_shaders = desc.shaders;
-        m_format = m_graphics->capabilities().shaderFormat;
-        m_target = targetOf(m_format);
         defineVars();
         if (!createDefaults()) {
             const std::string reason = m_lastError;
@@ -913,10 +903,11 @@ private:
     }
 
     void build(Entry_t& entry, uint32_t vertexVersion, uint32_t fragmentVersion) {
-        const GpuShaderHandle_t vertex = gpuShader(entry.vertex, vertexVersion, EShaderStage::kVertex);
-        const GpuShaderHandle_t fragment = gpuShader(entry.fragment, fragmentVersion, EShaderStage::kFragment);
+        std::string error;
+        const GpuShaderHandle_t vertex = gpuShader(entry.vertex, vertexVersion, EShaderStage::kVertex, error);
+        const GpuShaderHandle_t fragment = gpuShader(entry.fragment, fragmentVersion, EShaderStage::kFragment, error);
         if (!vertex.valid() || !fragment.valid()) {
-            markFailed(entry, std::string{"shader object: "} + m_graphics->lastError());
+            markFailed(entry, "shader object: " + error);
             return;
         }
         GpuPipelineDesc_t desc = pipelineDesc(m_templates[entry.templateIndex].desc, m_passes[entry.passIndex].desc);
@@ -965,24 +956,12 @@ private:
         }
     }
 
-    GpuShaderHandle_t gpuShader(ShaderId_t id, uint32_t version, EShaderStage stage) {
+    GpuShaderHandle_t gpuShader(ShaderId_t id, uint32_t version, EShaderStage stage, std::string& error) {
         GpuShader_t& cached = m_gpuShaders[id];
         if (cached.handle.valid() && cached.version == version) {
             return cached.handle;
         }
-        const ShaderBytecode_t* bytecode = m_shaders->bytecode(id, m_target);
-        const ShaderReflection_t* reflection = m_shaders->reflection(id);
-        if (bytecode == nullptr || reflection == nullptr) {
-            return {};
-        }
-        const GpuShaderHandle_t handle = m_graphics->createShader({.stage = stage,
-                                                                   .format = m_format,
-                                                                   .code = std::as_bytes(std::span{bytecode->bytes}),
-                                                                   .entryPoint = bytecode->entry.c_str(),
-                                                                   .uniformBufferCount = reflection->uniformBufferCount(),
-                                                                   .samplerCount = reflection->samplerCount(),
-                                                                   .storageBufferCount = reflection->storageBufferCount(),
-                                                                   .debugName = "material"});
+        const GpuShaderHandle_t handle = makeGpuShader(*m_graphics, *m_shaders, id, stage, "material", error);
         if (handle.valid()) {
             m_graphics->destroy(cached.handle);  // pipelines made from it keep working; new ones use the new code
             cached = {.version = version, .handle = handle};
@@ -1116,8 +1095,6 @@ private:
     MaterialsDesc_t m_desc;
     IGraphics* m_graphics = nullptr;
     IShaders* m_shaders = nullptr;
-    EGpuShaderFormat m_format = EGpuShaderFormat::kSpirv;
-    EShaderTarget m_target = EShaderTarget::kSpirv;
     std::string m_lastError;
     uint32_t m_epoch = 1;
     uint32_t m_nextGeneration = 1;  // never reset: an id of an earlier initialize never resolves again

@@ -55,7 +55,7 @@ Blend: `kAlpha` (straight alpha over), `kAdditive` (rgb × a added), `kOpaque` (
 
 `initialize` asks `IShaders` for `draw2d` (`vertexMain`, `fragmentMain`) and returns at once. Until both are ready, `flush` draws nothing (the frame's lists are dropped), `stats().drawCalls` is 0 and `lastError()` says "compiling" or the compile error; draw2d never waits for a compile. When the shaders arrive, or a hot reload brings a new version, the shader objects and every pipeline are rebuilt at the next flush; a failed reload keeps the old ones.
 
-Uniforms (pushed per draw, float4 only): vertex slot 0 `targetSize`; fragment slot 0 `clipRect` and `params` (clip radius, mode, clip on). Bindings follow `i_shader_compiler.hpp`.
+Uniforms (pushed per draw, float4 only): vertex slot 0 `targetSize`; fragment slot 0 `clipRect` and `params` (clip radius, mode, clip on). Bindings follow `shader_types.hpp`.
 
 ## Tests
 

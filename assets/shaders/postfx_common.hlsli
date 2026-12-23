@@ -1,5 +1,5 @@
 // Shared by every postfx shader (postfx.dll) and by custom effects a game registers (IPostFx::registerEffect).
-// Bindings follow i_shader_compiler.hpp: fragment textures t<n>/s<n> space2, fragment uniforms b<n> space3.
+// Bindings follow shader_types.hpp: fragment textures t<n>/s<n> space2, fragment uniforms b<n> space3.
 //
 //   b0 space3  PostFrame_t   sizes, time, quality, camera (filled by postfx.dll for every pass)
 //   b1 space3  PostParams_t  the effect's parameters: one float4 per non-texture parameter, in declaration order

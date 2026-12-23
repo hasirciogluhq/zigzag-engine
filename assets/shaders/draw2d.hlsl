@@ -1,6 +1,6 @@
 // draw2d.dll: every flat thing (GUI, debug UI, 2D world) is drawn by these two entry points.
 // Vertices arrive already transformed into target pixels (origin top-left, +y down); the vertex stage maps them to
-// clip space. Bindings follow i_shader_compiler.hpp. Uniform blocks hold float4 only (no packing surprises) and match
+// clip space. Bindings follow shader_types.hpp. Uniform blocks hold float4 only (no packing surprises) and match
 // the structs in src/engine/draw2d/module.cpp.
 
 struct VertexOut_t {

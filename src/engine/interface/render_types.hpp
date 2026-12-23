@@ -97,6 +97,7 @@ struct RenderStats_t {
     uint32_t culled = 0;           // item x camera view pairs dropped by visibility.dll
     uint32_t batches = 0;          // colour-pass draws of items (an instanced draw is one batch)
     uint32_t instances = 0;        // items drawn inside instanced batches (colour passes)
+    uint32_t lodDraws = 0;         // items drawn in colour passes with a LOD above 0
     uint32_t fallbacks = 0;        // colour-pass items drawn with a fallback or error material
     uint32_t notDrawn = 0;         // colour-pass items without a pipeline (stale material, skipped, not ready)
     uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, colour, text, lines)
@@ -187,7 +188,7 @@ struct ViewDesc_t {
     bool encodeSrgb = false;              // texture targets: write sRGB-encoded values into a non-sRGB format
 };
 
-// One object to draw. submit() copies it (bones included); nothing is kept from the caller after the call.
+// One object to draw. submit() copies it (bones and LODs included); nothing is kept from the caller after the call.
 struct DrawItem_t {
     MeshHandle_t mesh;     // invalid or stale: not drawn (unless fullscreen)
     MaterialId_t material;  // IMaterials instance; stale or invalid: not drawn
@@ -195,7 +196,11 @@ struct DrawItem_t {
     // Skin matrices for a kPosNormalUvSkin mesh (node world * inverse bind), at most kMaxBones. Empty on a skinned
     // mesh: the bind pose (identity matrices).
     std::span<const glm::mat4> bones;
-    // The object's handle in the IVisibilityWorld given to initialize(). 0: never culled.
+    // The meshes of LOD 1, 2, ... (LOD 0 is `mesh`), at most kVisibilityMaxLods - 1; empty: always `mesh`. Every view
+    // draws the LOD visibility.dll picked for it (VisibilityObject_t::lodDistances), one beyond the list draws the
+    // last entry. A stale entry, or one whose vertex layout is not that of `mesh`, draws the next finer valid one.
+    std::span<const MeshHandle_t> lods;
+    // The object's handle in the IVisibilityWorld given to initialize(). 0: never culled, always LOD 0.
     VisibilityHandle_t visibility = 0;
     uint8_t layer = 0;       // 0..31; a view draws it when (layerMask >> layer) & 1
     bool castShadow = true;  // also needs a material that casts shadows

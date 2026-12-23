@@ -1,5 +1,6 @@
 #include "engine/core/anim/skinned_model.hpp"
 #include "engine/core/primitives.hpp"
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/i_lighting.hpp"
@@ -33,15 +34,6 @@ namespace {
 using namespace zigzag;
 
 constexpr uint32_t kSize = 64;  // off-screen targets: kSize x kSize RGBA8, read back with IGraphics::readTexture
-
-EShaderTarget shaderTarget(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
 
 struct Pixel_t {
     int r = 0;
@@ -85,7 +77,7 @@ protected:
             return;
         }
         vars = varsFactory->createVars();
-        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTarget(graphics->capabilities().shaderFormat)}});
+        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
         if (!lighting->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) {
             setupError = std::string{"lighting: "} + lighting->lastError();
             return;
@@ -156,6 +148,9 @@ protected:
         for (const LightHandle_t light : lights) {
             lighting->destroy(light);
         }
+        for (const VisibilityHandle_t object : objects) {
+            world->remove(object);
+        }
     }
 
     static RendererDesc_t rendererDesc() {
@@ -177,6 +172,32 @@ protected:
         const MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("plane", data.vertices, data.indices));
         meshes.push_back(mesh);
         return mesh;
+    }
+
+    // The coarse mesh of the LOD tests: 2 triangles (the box has 12) facing +Z, 3 wide (the box is 1 wide), so a pixel
+    // at kBesideBox shows the clear colour for the box and the material for the quad.
+    MeshHandle_t quad() {
+        constexpr float kHalf = 1.5f;
+        const glm::vec3 normal{0.0f, 0.0f, 1.0f};
+        const std::array<Vertex_t, 4> vertices{Vertex_t{.position = {-kHalf, -kHalf, 0.0f}, .normal = normal},
+                                               Vertex_t{.position = {kHalf, -kHalf, 0.0f}, .normal = normal},
+                                               Vertex_t{.position = {kHalf, kHalf, 0.0f}, .normal = normal},
+                                               Vertex_t{.position = {-kHalf, kHalf, 0.0f}, .normal = normal}};
+        const std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
+        const MeshHandle_t mesh = renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("quad", vertices, indices));
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    static constexpr float kBesideBox = 1.1f;
+
+    // A visibility object around box() and quad() at `center`, scaled.
+    VisibilityHandle_t object(const glm::vec3& center, float scale, const std::array<float, kVisibilityMaxLods - 1>& lodDistances) {
+        const glm::vec3 half = glm::vec3{1.5f, 1.5f, 0.5f} * scale;
+        const VisibilityHandle_t handle = world->add({.min = center - half, .max = center + half}, {.lodDistances = lodDistances});
+        EXPECT_NE(handle, 0u);
+        objects.push_back(handle);
+        return handle;
     }
 
     // The box with every vertex on joint 0.
@@ -217,6 +238,20 @@ protected:
         return {.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, 5.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f}),
                 .projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f),
                 .target = into};
+    }
+
+    // frontView() from `distance` metres in front of the origin.
+    static ViewDesc_t viewFrom(float distance, GpuTextureHandle_t into) {
+        ViewDesc_t view = frontView(into);
+        view.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, distance}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+        return view;
+    }
+
+    // The pixel of a viewFrom() image that shows (x, y) on the plane `distance` metres in front of the camera.
+    static Pixel_t pixelAt(const std::vector<std::byte>& pixels, float distance, float x, float y) {
+        const float half = static_cast<float>(kSize) / 2.0f;
+        const float pixelsPerMetre = half / (distance * std::tan(glm::radians(30.0f)));
+        return pixel(pixels, kSize, static_cast<uint32_t>(half + x * pixelsPerMetre), static_cast<uint32_t>(half - y * pixelsPerMetre));
     }
 
     static void pump() {
@@ -296,6 +331,7 @@ protected:
     std::vector<MaterialId_t> ownMaterials;
     std::vector<GpuTextureHandle_t> targets;
     std::vector<LightHandle_t> lights;
+    std::vector<VisibilityHandle_t> objects;
 };
 
 TEST_F(Window, HasADrawableSizeAndANativeHandle) {
@@ -462,6 +498,157 @@ TEST_F(Window, CulledObjectsAreNotDrawn) {
     EXPECT_EQ(renderer->stats().triangles, 12u);
     world->remove(inFront);
     world->remove(outOfView);
+}
+
+TEST_F(Window, TheCoarseMeshIsDrawnBeyondTheLodDistance) {
+    const GpuTextureHandle_t into = target();
+    const std::array lods{quad()};
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .lods = lods,
+                          .visibility = object(glm::vec3{0.0f}, 1.0f, {8.0f})};
+    const auto drawFrom = [&](float distance) {
+        return settle([&] {
+            renderer->setView(viewFrom(distance, into));
+            renderer->submit(item);
+        });
+    };
+    ASSERT_TRUE(drawFrom(5.0f));
+    EXPECT_EQ(renderer->stats().triangles, 12u);
+    EXPECT_EQ(renderer->stats().lodDraws, 0u);
+    std::vector<std::byte> pixels = graphics->readTexture(into);
+    EXPECT_GT(pixelAt(pixels, 5.0f, 0.0f, 0.0f).r, 240);
+    EXPECT_LT(pixelAt(pixels, 5.0f, kBesideBox, 0.0f).r, 10);
+
+    ASSERT_TRUE(drawFrom(10.0f));
+    EXPECT_EQ(renderer->stats().triangles, 2u);
+    EXPECT_EQ(renderer->stats().lodDraws, 1u);
+    pixels = graphics->readTexture(into);
+    EXPECT_GT(pixelAt(pixels, 10.0f, kBesideBox, 0.0f).r, 240);
+}
+
+TEST_F(Window, TwoViewsInOneFramePickTheirOwnLod) {
+    const GpuTextureHandle_t nearTarget = target();
+    const GpuTextureHandle_t farTarget = target();
+    const std::array lods{quad()};
+    const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .lods = lods,
+                          .visibility = object(glm::vec3{0.0f}, 1.0f, {8.0f})};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(viewFrom(5.0f, nearTarget));
+        renderer->setView(viewFrom(10.0f, farTarget));
+        renderer->submit(item);
+    }));
+    EXPECT_EQ(renderer->stats().batches, 2u);
+    EXPECT_EQ(renderer->stats().triangles, 14u);
+    EXPECT_EQ(renderer->stats().lodDraws, 1u);
+    EXPECT_LT(pixelAt(graphics->readTexture(nearTarget), 5.0f, kBesideBox, 0.0f).r, 10);
+    EXPECT_GT(pixelAt(graphics->readTexture(farTarget), 10.0f, kBesideBox, 0.0f).r, 240);
+}
+
+// Three near and three far objects of one mesh and material: one instanced draw per LOD.
+TEST_F(Window, InstancedDrawsDoNotMixLods) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = box();
+    const std::array lods{quad()};
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    constexpr std::array<float, kVisibilityMaxLods - 1> kDistances{8.0f};
+    std::vector<DrawItem_t> items;
+    for (const float side : {-1.0f, 0.0f, 1.0f}) {
+        const glm::vec3 nearCenter{1.5f * side, -1.0f, 0.0f};    // 5 m from the camera
+        const glm::vec3 farCenter{4.0f * side, 3.0f, -10.0f};  // 15 m
+        items.push_back({.mesh = mesh, .material = red,
+                         .transform = glm::scale(glm::translate(glm::mat4{1.0f}, nearCenter), glm::vec3{0.5f}), .lods = lods,
+                         .visibility = object(nearCenter, 0.5f, kDistances)});
+        items.push_back({.mesh = mesh, .material = red, .transform = glm::translate(glm::mat4{1.0f}, farCenter), .lods = lods,
+                         .visibility = object(farCenter, 1.0f, kDistances)});
+    }
+    ASSERT_TRUE(settle(
+        [&] {
+            renderer->setView(frontView(into));
+            renderer->submit(items);
+        },
+        [] { return renderer->stats().batches == 2; }));
+    EXPECT_EQ(renderer->stats().instances, 6u);
+    EXPECT_EQ(renderer->stats().lodDraws, 3u);
+    EXPECT_EQ(renderer->stats().triangles, 3u * 12u + 3u * 2u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    for (const float side : {-1.0f, 0.0f, 1.0f}) {
+        EXPECT_GT(pixelAt(pixels, 5.0f, 1.5f * side, -1.0f).r, 240) << "near " << side;
+        EXPECT_GT(pixelAt(pixels, 15.0f, 4.0f * side + kBesideBox, 3.0f).r, 240) << "far " << side;
+    }
+    EXPECT_LT(pixelAt(pixels, 5.0f, 0.5f * kBesideBox, -1.0f).r, 10) << "a near object drew the coarse mesh";
+}
+
+TEST_F(Window, ALodBeyondTheListDrawsTheLastEntry) {
+    const GpuTextureHandle_t into = target();
+    const std::array lods{quad()};
+    DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .lods = lods,
+                    .visibility = object(glm::vec3{0.0f}, 1.0f, {1.0f, 2.0f, 3.0f})};  // LOD 3 from 5 m
+    const auto fill = [&] {
+        renderer->setView(frontView(into));
+        renderer->submit(item);
+    };
+    ASSERT_TRUE(settle(fill));
+    EXPECT_EQ(renderer->stats().triangles, 2u);
+    EXPECT_EQ(renderer->stats().lodDraws, 1u);
+    EXPECT_GT(pixelAt(graphics->readTexture(into), 5.0f, kBesideBox, 0.0f).r, 240);
+
+    item.lods = {};  // no LOD meshes: always the base mesh
+    ASSERT_TRUE(settle(fill));
+    EXPECT_EQ(renderer->stats().triangles, 12u);
+    EXPECT_EQ(renderer->stats().lodDraws, 0u);
+}
+
+TEST_F(Window, AnUnusableLodMeshFallsBackToTheNextFinerOne) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t coarse = quad();
+    const MeshHandle_t stale = quad();
+    renderer->destroyMesh(stale);
+    const MeshHandle_t otherLayout = skinnedBox();
+    DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}),
+                    .visibility = object(glm::vec3{0.0f}, 1.0f, {1.0f, 2.0f, 3.0f})};  // LOD 3 from 5 m
+    const auto fill = [&] {
+        renderer->setView(frontView(into));
+        renderer->submit(item);
+    };
+    const std::array toCoarse{coarse, otherLayout, stale};
+    item.lods = toCoarse;
+    ASSERT_TRUE(settle(fill));
+    EXPECT_EQ(renderer->stats().triangles, 2u);
+    EXPECT_EQ(renderer->stats().lodDraws, 1u);
+    EXPECT_GT(pixelAt(graphics->readTexture(into), 5.0f, kBesideBox, 0.0f).r, 240);
+
+    const std::array toBase{stale, otherLayout};
+    item.lods = toBase;
+    ASSERT_TRUE(settle(fill));
+    EXPECT_EQ(renderer->stats().triangles, 12u);
+    EXPECT_EQ(renderer->stats().lodDraws, 0u);
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    EXPECT_GT(pixelAt(pixels, 5.0f, 0.0f, 0.0f).r, 240);
+    EXPECT_LT(pixelAt(pixels, 5.0f, kBesideBox, 0.0f).r, 10);
+}
+
+// The spot light is 14 m away (LOD 1 on its own), the camera 5 m (LOD 0).
+TEST_F(Window, AShadowUsesTheLodOfTheCameraView) {
+    const GpuTextureHandle_t into = target();
+    lights.push_back(lighting->create({.kind = ELightKind::kSpot, .position = {10.0f, 10.0f, 0.0f}, .direction = {-1.0f, -1.0f, 0.0f},
+                                       .range = 25.0f, .castsShadows = true}));
+    const std::array lods{quad()};
+    const DrawItem_t item{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .lods = lods,
+                          .visibility = object(glm::vec3{0.0f}, 1.0f, {8.0f})};
+    ViewDesc_t view = frontView(into);
+    const auto fill = [&] {
+        renderer->setView(view);
+        renderer->submit(item);
+    };
+    const auto shadowDrawn = [] { return renderer->stats().shadowDrawCalls == 1; };
+    ASSERT_TRUE(settle(fill, shadowDrawn));
+    EXPECT_EQ(renderer->stats().visible, 1u);
+    EXPECT_EQ(renderer->stats().triangles, 24u);  // the box in both passes
+
+    // The camera looks away: only the light sees the object, with its own LOD.
+    view.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, 5.0f}, glm::vec3{0.0f, 0.0f, 10.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    ASSERT_TRUE(settle(fill, shadowDrawn));
+    EXPECT_EQ(renderer->stats().visible, 0u);
+    EXPECT_EQ(renderer->stats().triangles, 2u);
 }
 
 // A sun from the side above: the box at (0, 2, 0) shadows the ground at x = 2; the ground at x = -3 is lit.

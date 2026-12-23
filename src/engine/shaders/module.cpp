@@ -1,5 +1,6 @@
 #include "engine/interface/create_interface.hpp"
 #include "engine/interface/i_compression.hpp"
+#include "engine/interface/i_shader_compiler.hpp"
 #include "engine/interface/i_shaders.hpp"
 #include "engine/interface/i_vars.hpp"
 

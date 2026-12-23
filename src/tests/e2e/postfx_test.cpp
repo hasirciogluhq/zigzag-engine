@@ -1,3 +1,4 @@
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_files.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/i_post_fx.hpp"
@@ -51,15 +52,6 @@ float fromHalf(uint16_t half) {
         return std::bit_cast<float>(sign | 0x7F800000u);
     }
     return std::bit_cast<float>(sign | ((exponent - 15 + 127) << 23) | (mantissa << 13));
-}
-
-EShaderTarget targetFor(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
 }
 
 // An image on the CPU: linear rgba per pixel, row 0 at the top.
@@ -232,7 +224,7 @@ protected:
             return;
         }
         vars = factory->createVars();
-        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {targetFor(graphics->capabilities().shaderFormat)}});
+        shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
     }
 
     static void TearDownTestSuite() {

@@ -2,7 +2,7 @@
 
 #include "engine/interface/graphics_types.hpp"
 #include "engine/interface/i_graphics.hpp"
-#include "engine/interface/i_shader_compiler.hpp"
+#include "engine/interface/shader_types.hpp"
 
 #include <array>
 #include <cstddef>
@@ -36,7 +36,7 @@ class IVars;
 // Conventions (same as render_types.hpp): right-handed, +Y up, depth 0..1 (perspectiveRH_ZO / orthoRH_ZO), metres,
 // radians, linear colours. A light's direction is the direction the light travels.
 //
-// Shader binding convention (lit material shaders; registers as in i_shader_compiler.hpp, slots as in
+// Shader binding convention (lit material shaders; registers as in shader_types.hpp, slots as in
 // i_materials.hpp: fragment b0 view block and b1 material parameters are not lighting's, t0..t7 are material textures):
 //   fragment uniform block b2 space3            the light block (kLightingUniformSlot)
 //   fragment texture + COMPARISON sampler t8/s8 the shadow atlas (kLightingShadowAtlasSlot): a depth texture read

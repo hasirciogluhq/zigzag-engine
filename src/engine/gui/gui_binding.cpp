@@ -119,7 +119,33 @@ uint32_t keyNamed(Model_t& model, std::string_view key) {
 // Models
 // ---------------------------------------------------------------------------
 void CGui::setValue(std::string_view model, std::string_view key, const GuiValue_t& value) {
-    if (!m_initialized || model.empty() || key.empty()) {
+    if (m_initialized) {
+        m_bindings.setValue(model, key, value);
+    }
+}
+
+std::optional<GuiValue_t> CGui::modelValue(std::string_view model, std::string_view key) const {
+    return m_bindings.modelValue(model, key);
+}
+
+void CGui::setRowCount(std::string_view model, int64_t count) {
+    if (m_initialized) {
+        m_bindings.setRowCount(model, count);
+    }
+}
+
+void CGui::setRowValue(std::string_view model, int64_t row, std::string_view key, const GuiValue_t& value) {
+    if (m_initialized) {
+        m_bindings.setRowValue(model, row, key, value);
+    }
+}
+
+std::optional<GuiValue_t> CGui::rowValue(std::string_view model, int64_t row, std::string_view key) const {
+    return m_bindings.rowValue(model, row, key);
+}
+
+void CGuiBindings::setValue(std::string_view model, std::string_view key, const GuiValue_t& value) {
+    if (model.empty() || key.empty()) {
         return;
     }
     Model_t& m = modelNamed(m_models, model);
@@ -129,10 +155,10 @@ void CGui::setValue(std::string_view model, std::string_view key, const GuiValue
     }
     m.values[k] = value;
     m.versions[k] = ++m_valueVersion;
-    m_bindingsDirty = true;
+    m_dirty = true;
 }
 
-std::optional<GuiValue_t> CGui::modelValue(std::string_view model, std::string_view key) const {
+std::optional<GuiValue_t> CGuiBindings::modelValue(std::string_view model, std::string_view key) const {
     const uint32_t m = findModel(m_models, model);
     if (m == kNone) {
         return std::nullopt;
@@ -144,8 +170,8 @@ std::optional<GuiValue_t> CGui::modelValue(std::string_view model, std::string_v
     return m_models[m].values[k];
 }
 
-void CGui::setRowCount(std::string_view model, int64_t count) {
-    if (!m_initialized || model.empty() || count < 0) {
+void CGuiBindings::setRowCount(std::string_view model, int64_t count) {
+    if (model.empty() || count < 0) {
         return;
     }
     Model_t& m = modelNamed(m_models, model);
@@ -156,11 +182,11 @@ void CGui::setRowCount(std::string_view model, int64_t count) {
     m.rows.resize(static_cast<std::size_t>(count), std::vector<GuiValue_t>(m.keys.size(), GuiValue_t{false}));
     m.rowVersions.resize(static_cast<std::size_t>(count), std::vector<uint64_t>(m.keys.size(), 0));
     m.rowCountVersion = ++m_valueVersion;
-    m_bindingsDirty = true;
+    m_dirty = true;
 }
 
-void CGui::setRowValue(std::string_view model, int64_t row, std::string_view key, const GuiValue_t& value) {
-    if (!m_initialized || model.empty() || key.empty() || row < 0) {
+void CGuiBindings::setRowValue(std::string_view model, int64_t row, std::string_view key, const GuiValue_t& value) {
+    if (model.empty() || key.empty() || row < 0) {
         return;
     }
     Model_t& m = modelNamed(m_models, model);
@@ -174,10 +200,10 @@ void CGui::setRowValue(std::string_view model, int64_t row, std::string_view key
     }
     m.rows[r][k] = value;
     m.rowVersions[r][k] = ++m_valueVersion;
-    m_bindingsDirty = true;
+    m_dirty = true;
 }
 
-std::optional<GuiValue_t> CGui::rowValue(std::string_view model, int64_t row, std::string_view key) const {
+std::optional<GuiValue_t> CGuiBindings::rowValue(std::string_view model, int64_t row, std::string_view key) const {
     const uint32_t m = findModel(m_models, model);
     if (m == kNone || row < 0 || row >= m_models[m].rowCount) {
         return std::nullopt;
@@ -194,7 +220,16 @@ std::optional<GuiValue_t> CGui::rowValue(std::string_view model, int64_t row, st
 // Bindings
 // ---------------------------------------------------------------------------
 bool CGui::bind(WidgetId_t widget, EGuiBind what, std::string_view model, std::string_view key, std::string_view format) {
-    const uint32_t i = resolve(widget);
+    return m_bindings.bind(*this, widget, what, model, key, format);
+}
+
+void CGui::unbind(WidgetId_t widget, EGuiBind what) { m_bindings.unbind(*this, widget, what); }
+
+void CGui::writeBack(uint32_t widget, EGuiBind what) { m_bindings.writeBack(*this, widget, what); }
+
+bool CGuiBindings::bind(CGui& gui, WidgetId_t widget, EGuiBind what, std::string_view model, std::string_view key,
+                        std::string_view format) {
+    const uint32_t i = gui.resolve(widget);
     if (i == kNone || model.empty() || (key.empty() && what != EGuiBind::kRows)) {
         return false;
     }
@@ -203,44 +238,51 @@ bool CGui::bind(WidgetId_t widget, EGuiBind what, std::string_view model, std::s
     const uint32_t k = key.empty() ? 0 : keyNamed(m, key);
     std::erase_if(m_bindings, [i, what](const Binding_t& b) { return b.widget == i && b.what == what; });
     m_bindings.push_back(Binding_t{.widget = i, .what = what, .model = modelIndex, .key = k, .format = std::string{format}});
-    m_widgets[i].flags |= kFlagBound;
-    m_bindingsDirty = true;
+    gui.at(i).flags |= kFlagBound;
+    m_dirty = true;
     return true;
 }
 
-void CGui::unbind(WidgetId_t widget, EGuiBind what) {
-    const uint32_t i = resolve(widget);
-    if (i != kNone && (m_widgets[i].flags & kFlagBound) != 0) {
+void CGuiBindings::unbind(const CGui& gui, WidgetId_t widget, EGuiBind what) {
+    const uint32_t i = gui.resolve(widget);
+    if (i != kNone && (gui.at(i).flags & kFlagBound) != 0) {
         std::erase_if(m_bindings, [i, what](const Binding_t& b) { return b.widget == i && b.what == what; });
     }
 }
 
-void CGui::forgetBindings(uint32_t widget) {
+void CGuiBindings::forget(uint32_t widget) {
     std::erase_if(m_bindings, [widget](const Binding_t& b) { return b.widget == widget; });
 }
 
+void CGuiBindings::clear() {
+    m_models.clear();
+    m_bindings.clear();
+    m_dirty = false;
+    m_translate = nullptr;
+    m_translateUser = nullptr;
+}
+
 // Writes every binding whose value (or data row) changed since it was written last. Only those widgets are touched.
-bool CGui::applyBindings() {
-    m_bindingsDirty = false;
-    bool wrote = false;
+uint32_t CGuiBindings::apply(CGui& gui) {
+    m_dirty = false;
+    uint32_t written = 0;
     // A setter may create widgets (list rows) but never bindings: indices stay valid, references do not.
     for (std::size_t n = 0; n < m_bindings.size(); ++n) {
         const Binding_t b = m_bindings[n];
         const Model_t& m = m_models[b.model];
-        const WidgetId_t id = idOf(b.widget);
+        const WidgetId_t id = gui.idOf(b.widget);
         if (b.what == EGuiBind::kRows) {
             if (m.rowCount < 0 || b.applied == m.rowCountVersion) {
                 continue;
             }
             m_bindings[n].applied = m.rowCountVersion;
-            const Widget_t& w = m_widgets[b.widget];
-            const float rowHeight = w.extra != kNone && m_extras[w.extra].rowHeight > 0.0f ? m_extras[w.extra].rowHeight : 32.0f;
-            setListRows(id, m.rowCount, rowHeight);
-            ++m_stats.bindingsApplied;
-            wrote = true;
+            const Widget_t& w = gui.at(b.widget);
+            const float rowHeight = w.extra != kNone && gui.m_extras[w.extra].rowHeight > 0.0f ? gui.m_extras[w.extra].rowHeight : 32.0f;
+            gui.setListRows(id, m.rowCount, rowHeight);
+            ++written;
             continue;
         }
-        const int64_t row = m.rowCount >= 0 ? rowOf(*this, b.widget) : -1;
+        const int64_t row = m.rowCount >= 0 ? rowOf(gui, b.widget) : -1;
         const GuiValue_t* value = nullptr;
         uint64_t version = 0;
         if (row >= 0 && row < m.rowCount) {
@@ -259,39 +301,38 @@ bool CGui::applyBindings() {
         switch (b.what) {
             case EGuiBind::kText: {
                 const std::string format = b.format.empty() ? std::string{} : translated(b.format);
-                setTextInternal(b.widget, toText(v, format));
+                gui.setTextInternal(b.widget, toText(v, format));
                 break;
             }
-            case EGuiBind::kValue: setValueInternal(b.widget, toFloat(v), false); break;
-            case EGuiBind::kChecked: setCheckedInternal(b.widget, toBool(v), false); break;
-            case EGuiBind::kSelected: setSelectedInternal(b.widget, static_cast<int64_t>(std::lround(toFloat(v))), false); break;
-            case EGuiBind::kVisible: setVisible(id, toBool(v)); break;
-            case EGuiBind::kEnabled: setEnabled(id, toBool(v)); break;
-            case EGuiBind::kBackground: setStyle(id, GuiStyle_t{.background = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
-            case EGuiBind::kTextColor: setStyle(id, GuiStyle_t{.textColor = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
-            case EGuiBind::kBorderColor: setStyle(id, GuiStyle_t{.borderColor = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
-            case EGuiBind::kOpacity: setStyle(id, GuiStyle_t{.opacity = toFloat(v)}, EGuiState::kNormal); break;
+            case EGuiBind::kValue: gui.setValueInternal(b.widget, toFloat(v), false); break;
+            case EGuiBind::kChecked: gui.setCheckedInternal(b.widget, toBool(v), false); break;
+            case EGuiBind::kSelected: gui.setSelectedInternal(b.widget, static_cast<int64_t>(std::lround(toFloat(v))), false); break;
+            case EGuiBind::kVisible: gui.setVisible(id, toBool(v)); break;
+            case EGuiBind::kEnabled: gui.setEnabled(id, toBool(v)); break;
+            case EGuiBind::kBackground: gui.setStyle(id, GuiStyle_t{.background = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
+            case EGuiBind::kTextColor: gui.setStyle(id, GuiStyle_t{.textColor = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
+            case EGuiBind::kBorderColor: gui.setStyle(id, GuiStyle_t{.borderColor = GuiColor_t{.rgba = toColor(v)}}, EGuiState::kNormal); break;
+            case EGuiBind::kOpacity: gui.setStyle(id, GuiStyle_t{.opacity = toFloat(v)}, EGuiState::kNormal); break;
             case EGuiBind::kRows: break;
         }
-        ++m_stats.bindingsApplied;
-        wrote = true;
+        ++written;
     }
-    return wrote;
+    return written;
 }
 
 // The user changed a bound value widget: the model takes the new value (keeping the type it had), and this binding
 // counts it as shown so it is not written back to the widget.
-void CGui::writeBack(uint32_t widget, EGuiBind what) {
-    if ((m_widgets[widget].flags & kFlagBound) == 0) {
+void CGuiBindings::writeBack(const CGui& gui, uint32_t widget, EGuiBind what) {
+    if ((gui.at(widget).flags & kFlagBound) == 0) {
         return;
     }
     for (Binding_t& b : m_bindings) {
         if (b.widget != widget || b.what != what || (what == EGuiBind::kText && !b.format.empty())) {
             continue;
         }
-        const Widget_t& w = m_widgets[widget];
+        const Widget_t& w = gui.at(widget);
         Model_t& m = m_models[b.model];
-        const int64_t row = m.rowCount >= 0 ? rowOf(*this, widget) : -1;
+        const int64_t row = m.rowCount >= 0 ? rowOf(gui, widget) : -1;
         if (row >= 0 && row >= m.rowCount) {
             return;  // a row the model no longer has
         }
@@ -318,7 +359,7 @@ void CGui::writeBack(uint32_t widget, EGuiBind what) {
         version = ++m_valueVersion;
         b.applied = version;
         b.row = row;
-        m_bindingsDirty = true;  // other widgets bound to the same value follow
+        m_dirty = true;  // other widgets bound to the same value follow
         return;
     }
 }
@@ -326,9 +367,9 @@ void CGui::writeBack(uint32_t widget, EGuiBind what) {
 // ---------------------------------------------------------------------------
 // Text sources and localization
 // ---------------------------------------------------------------------------
-bool CGui::isTextKey(std::string_view text) { return text.size() > 1 && text[0] == '#' && text[1] != '#'; }
+bool isTextKey(std::string_view text) { return text.size() > 1 && text[0] == '#' && text[1] != '#'; }
 
-std::string CGui::translated(std::string_view text) const {
+std::string CGuiBindings::translated(std::string_view text) const {
     if (text.starts_with("##")) {
         return std::string{text.substr(1)};  // an escaped literal '#'
     }
@@ -350,10 +391,12 @@ void CGui::setTextSource(uint32_t widget, std::string_view utf8) {
     } else {
         w.textKey.clear();
     }
-    setTextInternal(widget, translated(utf8));
+    setTextInternal(widget, m_bindings.translated(utf8));
 }
 
-void CGui::setTranslate(GuiTranslateFn fn, void* user) {
+void CGui::setTranslate(GuiTranslateFn fn, void* user) { m_bindings.setTranslate(fn, user); }
+
+void CGuiBindings::setTranslate(GuiTranslateFn fn, void* user) {
     m_translate = fn;
     m_translateUser = user;
 }
@@ -366,12 +409,12 @@ void CGui::retranslate() {
         }
         if (!w.textKey.empty()) {
             const std::string key = w.textKey;
-            setTextInternal(i, translated(key));
+            setTextInternal(i, m_bindings.translated(key));
         }
-        if (w.extra != kNone && std::ranges::any_of(m_extras[w.extra].itemSources, &CGui::isTextKey)) {
+        if (w.extra != kNone && std::ranges::any_of(m_extras[w.extra].itemSources, &isTextKey)) {
             Extra_t& e = m_extras[w.extra];
             for (std::size_t n = 0; n < e.itemSources.size() && n < e.items.size(); ++n) {
-                e.items[n] = translated(e.itemSources[n]);
+                e.items[n] = m_bindings.translated(e.itemSources[n]);
             }
             if (m_widgets[i].measured) {
                 syncMeasure(i);
@@ -379,11 +422,15 @@ void CGui::retranslate() {
             markDraw(i);
         }
     }
-    // Formats of text bindings may be keys too: write them again.
+    m_bindings.retranslateFormats();
+}
+
+// Formats of text bindings may be keys too: write them again.
+void CGuiBindings::retranslateFormats() {
     for (Binding_t& b : m_bindings) {
         if (b.what == EGuiBind::kText && isTextKey(b.format)) {
             b.applied = 0;
-            m_bindingsDirty = true;
+            m_dirty = true;
         }
     }
 }

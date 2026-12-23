@@ -76,14 +76,14 @@ void sortUnique(std::vector<MaterialId_t>& ids) {
     ids.erase(repeats.begin(), repeats.end());
 }
 
-BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const uint32_t> visibleItems, std::vector<Batch_t>& out,
+BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t> visibleItems, std::vector<Batch_t>& out,
                            std::vector<glm::mat4>& instances) {
     BatchCounts_t counts;
     std::vector<Entry_t> entries;
     entries.reserve(visibleItems.size());
-    for (const uint32_t index : visibleItems) {
-        const FrameItem_t& item = input.items[index];
-        const GpuMesh_t* mesh = item.fullscreen ? nullptr : input.meshes->find(item.mesh);
+    for (const ViewItem_t& visible : visibleItems) {
+        const FrameItem_t& item = input.items[visible.item];
+        const GpuMesh_t* mesh = visible.mesh;
         if (!item.fullscreen && mesh == nullptr) {
             continue;  // stale mesh: not drawn, not counted
         }
@@ -98,12 +98,15 @@ BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const uint32_t> 
         if (!material->ready) {
             ++counts.fallbacks;
         }
+        if (visible.lod > 0) {
+            ++counts.lodDraws;
+        }
         float distance = 0.0f;
         if (mesh != nullptr) {
             const glm::vec3 offset = glm::vec3{item.transform * glm::vec4{mesh->center, 1.0f}} - input.eye;
             distance = glm::dot(offset, offset);
         }
-        entries.push_back({.material = material, .mesh = mesh, .item = index, .distance = distance, .skinned = skinned});
+        entries.push_back({.material = material, .mesh = mesh, .item = visible.item, .distance = distance, .skinned = skinned});
     }
     std::ranges::sort(entries, [&](const Entry_t& a, const Entry_t& b) { return drawsBefore(a, b, input.items); });
 

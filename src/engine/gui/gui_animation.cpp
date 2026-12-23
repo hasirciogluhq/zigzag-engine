@@ -218,7 +218,21 @@ std::optional<EGuiProperty> propertyFromName(std::string_view name) {
 // Keyframe animations
 // ---------------------------------------------------------------------------
 void CGui::defineAnimation(std::string_view name, std::span<const GuiKeyframe_t> keys) {
-    if (!m_initialized || name.empty()) {
+    if (m_initialized) {
+        m_animations.define(*this, name, keys);
+    }
+}
+
+bool CGui::playAnimation(WidgetId_t widget, std::string_view name, const GuiPlay_t& play) {
+    return m_animations.play(*this, widget, name, play);
+}
+
+void CGui::stopAnimation(WidgetId_t widget, std::string_view name) { m_animations.stop(*this, widget, name); }
+
+bool CGui::animating(WidgetId_t widget) const { return m_animations.animating(*this, widget); }
+
+void CGuiAnimations::define(CGui& gui, std::string_view name, std::span<const GuiKeyframe_t> keys) {
+    if (name.empty()) {
         return;
     }
     Animation_t a{.name = std::string{name}};
@@ -230,9 +244,9 @@ void CGui::defineAnimation(std::string_view name, std::span<const GuiKeyframe_t>
     AnimValue_t value;
     for (std::size_t i : order) {
         a.times.push_back(std::clamp(keys[i].time, 0.0f, 1.0f));
-        a.keys.push_back(intern(keys[i].style));
+        a.keys.push_back(gui.intern(keys[i].style));
         for (std::size_t p = 0; p < kGuiPropertyCount; ++p) {
-            if (readProperty(*this, a.keys.back(), static_cast<EGuiProperty>(p), value, false)) {
+            if (readProperty(gui,a.keys.back(), static_cast<EGuiProperty>(p), value, false)) {
                 a.properties |= 1u << p;
             }
         }
@@ -245,8 +259,8 @@ void CGui::defineAnimation(std::string_view name, std::span<const GuiKeyframe_t>
     }
 }
 
-bool CGui::playAnimation(WidgetId_t widget, std::string_view name, const GuiPlay_t& play) {
-    const uint32_t i = resolve(widget);
+bool CGuiAnimations::play(CGui& gui, WidgetId_t widget, std::string_view name, const GuiPlay_t& play) {
+    const uint32_t i = gui.resolve(widget);
     const auto found = std::ranges::find(m_animations, name, &Animation_t::name);
     if (i == kNone || found == m_animations.end()) {
         return false;
@@ -254,44 +268,63 @@ bool CGui::playAnimation(WidgetId_t widget, std::string_view name, const GuiPlay
     const auto animation = static_cast<uint32_t>(found - m_animations.begin());
     std::erase_if(m_playing, [i, animation](const Playing_t& p) { return p.widget == i && p.animation == animation; });
     m_playing.push_back(Playing_t{.widget = i, .animation = animation, .play = play});
-    m_widgets[i].flags |= kFlagAnimated;
-    markStyle(i);
+    gui.at(i).flags |= kFlagAnimated;
+    gui.markStyle(i);
     return true;
 }
 
-void CGui::stopAnimation(WidgetId_t widget, std::string_view name) {
-    const uint32_t i = resolve(widget);
-    if (i == kNone || (m_widgets[i].flags & kFlagAnimated) == 0) {
+void CGuiAnimations::stop(CGui& gui, WidgetId_t widget, std::string_view name) {
+    const uint32_t i = gui.resolve(widget);
+    if (i == kNone || (gui.at(i).flags & kFlagAnimated) == 0) {
         return;
     }
     if (name.empty()) {
-        forgetAnimations(i);
+        forget(i);
     } else {
         std::erase_if(m_playing, [this, i, name](const Playing_t& p) {
             return p.widget == i && m_animations[p.animation].name == name;
         });
     }
-    markStyle(i);
+    gui.markStyle(i);
 }
 
-bool CGui::animating(WidgetId_t widget) const {
-    const uint32_t i = resolve(widget);
-    if (i == kNone || (m_widgets[i].flags & kFlagAnimated) == 0) {
+bool CGuiAnimations::animating(const CGui& gui, WidgetId_t widget) const {
+    const uint32_t i = gui.resolve(widget);
+    if (i == kNone || (gui.at(i).flags & kFlagAnimated) == 0) {
         return false;
     }
     return std::ranges::any_of(m_tracks, [i](const Track_t& t) { return t.widget == i; }) ||
            std::ranges::any_of(m_playing, [i](const Playing_t& p) { return p.widget == i; });
 }
 
-void CGui::forgetAnimations(uint32_t widget) {
+void CGuiAnimations::forget(uint32_t widget) {
     std::erase_if(m_tracks, [widget](const Track_t& t) { return t.widget == widget; });
     std::erase_if(m_playing, [widget](const Playing_t& p) { return p.widget == widget; });
+}
+
+void CGuiAnimations::clear() {
+    m_transitionSets.clear();
+    m_tracks.clear();
+    m_animations.clear();
+    m_playing.clear();
+}
+
+uint32_t CGuiAnimations::addTransitions(std::span<const GuiTransition_t> transitions) {
+    m_transitionSets.emplace_back(transitions.begin(), transitions.end());
+    return static_cast<uint32_t>(m_transitionSets.size());
+}
+
+std::span<const GuiTransition_t> CGuiAnimations::transitions(uint32_t set) const {
+    if (set == 0 || set > m_transitionSets.size()) {
+        return {};
+    }
+    return m_transitionSets[set - 1];
 }
 
 // ---------------------------------------------------------------------------
 // Per frame
 // ---------------------------------------------------------------------------
-void CGui::advanceAnimations(float dt) {
+void CGuiAnimations::advance(CGui& gui, float dt) {
     for (Track_t& t : m_tracks) {
         if (t.finished) {
             continue;
@@ -300,31 +333,31 @@ void CGui::advanceAnimations(float dt) {
         if (t.time >= t.delay + t.duration) {
             t.finished = true;  // shows exactly `to` in this frame's resolve, then dropFinishedTracks removes it
         }
-        markStyle(t.widget);
+        gui.markStyle(t.widget);
     }
     for (std::size_t n = 0; n < m_playing.size();) {
         Playing_t& p = m_playing[n];
         p.time += dt;
-        markStyle(p.widget);
+        gui.markStyle(p.widget);
         const float total = p.play.delay + p.play.duration * (p.play.pingPong ? 2.0f : 1.0f);
         if (!p.play.loop && p.time >= total) {
             const uint32_t widget = p.widget;
             const std::string name = m_animations[p.animation].name;
             m_playing.erase(m_playing.begin() + static_cast<std::ptrdiff_t>(n));
-            pushEvent(GuiEvent_t{.type = EGuiEvent::kAnimationEnd, .text = name}, widget);
+            gui.pushEvent(GuiEvent_t{.type = EGuiEvent::kAnimationEnd, .text = name}, widget);
             continue;
         }
         ++n;
     }
 }
 
-void CGui::dropFinishedTracks() {
+void CGuiAnimations::dropFinishedTracks() {
     std::erase_if(m_tracks, [](const Track_t& t) { return t.finished; });
 }
 
 // The layers on top of a resolved style: running transitions, then playing keyframe animations. A transition starts
 // when a listed property's value differs from what was shown (`old`), unless a keyframe animation drives it.
-void CGui::applyAnimations(uint32_t widget, const Style_t& old, Style_t& s) {
+void CGuiAnimations::apply(CGui& gui, uint32_t widget,const Style_t& old, Style_t& s) {
     uint32_t keyed = 0;
     for (const Playing_t& p : m_playing) {
         if (p.widget == widget) {
@@ -337,7 +370,7 @@ void CGui::applyAnimations(uint32_t widget, const Style_t& old, Style_t& s) {
     };
     std::erase_if(m_tracks, [widget, &isListed](const Track_t& t) { return t.widget == widget && !isListed(t.property); });
 
-    const bool shownBefore = (m_widgets[widget].flags & kFlagResolved) != 0;
+    const bool shownBefore = (gui.at(widget).flags & kFlagResolved) != 0;
     if (listed != nullptr) {
         for (const GuiTransition_t& transition : *listed) {
             if ((keyed & bitOf(transition.property)) != 0) {
@@ -345,8 +378,8 @@ void CGui::applyAnimations(uint32_t widget, const Style_t& old, Style_t& s) {
             }
             AnimValue_t from;
             AnimValue_t to;
-            const bool hasOld = shownBefore && readProperty(*this, old, transition.property, from, true);
-            const bool hasNew = readProperty(*this, s, transition.property, to, true);
+            const bool hasOld = shownBefore && readProperty(gui, old, transition.property, from, true);
+            const bool hasNew = readProperty(gui,s, transition.property, to, true);
             const auto track = std::ranges::find_if(m_tracks, [widget, &transition](const Track_t& t) {
                 return t.widget == widget && t.property == transition.property;
             });
@@ -393,12 +426,12 @@ void CGui::applyAnimations(uint32_t widget, const Style_t& old, Style_t& s) {
         const Animation_t& a = m_animations[p.animation];
         AnimValue_t value;
         for (std::size_t bit = 0; bit < kGuiPropertyCount; ++bit) {
-            if ((a.properties & (1u << bit)) != 0 && keyframeValue(*this, a, static_cast<EGuiProperty>(bit), u, value)) {
+            if ((a.properties & (1u << bit)) != 0 && keyframeValue(gui, a, static_cast<EGuiProperty>(bit), u, value)) {
                 writeProperty(s, static_cast<EGuiProperty>(bit), value);
             }
         }
     }
-    Widget_t& w = m_widgets[widget];
+    Widget_t& w = gui.at(widget);
     w.flags = any ? (w.flags | kFlagAnimated) : (w.flags & ~kFlagAnimated);
 }
 

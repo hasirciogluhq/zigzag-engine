@@ -69,7 +69,6 @@ private:
     void addCommand(const Draw2DList_t& list, const Draw2DCommand_t& command, std::optional<uint32_t>& plainBase);
     [[nodiscard]] std::optional<Target_t> resolveTarget(uint64_t graphicsTexture);
     [[nodiscard]] bool shadersReady();
-    [[nodiscard]] GpuShaderHandle_t createShader(ShaderId_t id, EShaderStage stage);
     [[nodiscard]] GpuPipelineHandle_t pipelineFor(EGpuFormat format, EDraw2DBlend blend);
     void destroyPipelines();
     [[nodiscard]] bool uploadGeometry();

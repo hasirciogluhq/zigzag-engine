@@ -145,7 +145,7 @@ bool CGui::initialize(const GuiDesc_t& desc) {
         m_tooltipDelay = m_vars->getFloat("gui_tooltip_delay");
         m_debugBounds = m_vars->getBool("gui_debug_bounds");
         m_caretBlink = m_vars->getFloat("gui_caret_blink");
-        m_hotReload = m_vars->getBool("gui_hot_reload");
+        m_files.setHotReload(m_vars->getBool("gui_hot_reload"));
     }
     m_widgets.clear();
     m_widgets.emplace_back();  // index 0 is never handed out: a zero WidgetId_t is invalid twice over
@@ -175,29 +175,13 @@ void CGui::shutdown() {
     m_themeColors.clear();
     m_themeSizeNames.clear();
     m_themeSizes.clear();
-    m_transitionSets.clear();
     m_themes.clear();
     m_theme.clear();
     m_events.clear();
     m_lists.clear();
-    m_tracks.clear();
     m_animations.clear();
-    m_playing.clear();
-    m_models.clear();
     m_bindings.clear();
-    m_bindingsDirty = false;
-    m_translate = nullptr;
-    m_translateUser = nullptr;
-    if (IFiles* fileSystem = files::get()) {
-        for (const Request_t& request : m_requests) {
-            for (WatchId_t watch : request.watches) {
-                fileSystem->unwatch(watch);
-            }
-        }
-    }
-    m_requests.clear();
-    m_loaded.clear();
-    ++m_epoch;  // load jobs still running are dropped when they finish
+    m_files.clear();
     m_neighbors.clear();
     m_dragVisual = {};
     m_hovered = m_pressed = m_pressTarget = m_focused = m_openDropdown = m_dragScroll = m_tooltipOwner = kNone;
@@ -312,8 +296,10 @@ void CGui::pushEvent(GuiEvent_t event, uint32_t widget) {
     if (!event.target.valid()) {
         event.target = event.widget;
     }
-    m_events.push_back(std::move(event));
+    pushEvent(std::move(event));
 }
+
+void CGui::pushEvent(GuiEvent_t event) { m_events.push_back(std::move(event)); }
 
 bool CGui::isAncestor(uint32_t ancestor, uint32_t widget) const {
     for (uint32_t i = widget; i != kNone; i = m_widgets[i].parent) {
@@ -566,10 +552,10 @@ void CGui::destroyWidget(uint32_t widget) {
     }
     if (m_pointerRoot == widget) m_pointerRoot = kNone;
     if ((w.flags & kFlagAnimated) != 0) {
-        forgetAnimations(widget);
+        m_animations.forget(widget);
     }
     if ((w.flags & kFlagBound) != 0) {
-        forgetBindings(widget);
+        m_bindings.forget(widget);
     }
     if (!m_neighbors.empty()) {
         std::erase_if(m_neighbors, [widget](const Neighbor_t& n) { return n.widget == widget; });
@@ -922,8 +908,7 @@ Style_t CGui::intern(const GuiStyle_t& in) {
     s.ellipsis = in.ellipsis;
     s.transform = in.transform;
     if (!in.transitions.empty()) {
-        m_transitionSets.emplace_back(in.transitions.begin(), in.transitions.end());
-        s.transitions = static_cast<uint32_t>(m_transitionSets.size());
+        s.transitions = m_animations.addTransitions(in.transitions);
     }
     return s;
 }
@@ -987,9 +972,7 @@ GuiStyle_t CGui::publish(const Style_t& s) const {
     o.lineHeight = s.lineHeight;
     o.ellipsis = s.ellipsis;
     o.transform = s.transform;
-    if (s.transitions != 0 && s.transitions <= m_transitionSets.size()) {
-        o.transitions = m_transitionSets[s.transitions - 1];
-    }
+    o.transitions = m_animations.transitions(s.transitions);
     return o;
 }
 
@@ -1205,6 +1188,10 @@ void CGui::defineThemeSize(std::string_view theme, std::string_view name, float 
     }
 }
 
+bool CGui::themeExists(std::string_view name) const {
+    return std::ranges::find(m_themes, name, &Theme_t::name) != m_themes.end();
+}
+
 bool CGui::setTheme(std::string_view theme) {
     const auto found = std::ranges::find(m_themes, theme, &Theme_t::name);
     if (found == m_themes.end()) {
@@ -1336,7 +1323,7 @@ void CGui::resolveStyles(Root_t& root) {
             inherit(s.ellipsis, parent ? &parent->ellipsis : nullptr, false);
             // Transitions and keyframe animations on top (only for widgets that have them).
             if ((w.flags & kFlagAnimated) != 0 || s.transitions != 0) {
-                applyAnimations(n, w.resolved, s);
+                m_animations.apply(*this, n, w.resolved, s);
             }
             m_widgets[n].flags |= kFlagResolved;
 

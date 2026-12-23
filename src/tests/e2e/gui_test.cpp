@@ -1055,6 +1055,34 @@ TEST_F(Gui, BindingsTouchOnlyWhatChangedAndWriteBack) {
     EXPECT_EQ(ui->text(score), "43");
 }
 
+TEST_F(Gui, AReusedSlotInheritsNoAnimationsOrBindings) {
+    const std::array keys{GuiKeyframe_t{.time = 0.0f, .style = {.opacity = 1.0f}},
+                          GuiKeyframe_t{.time = 1.0f, .style = {.opacity = 0.0f}}};
+    ui->defineAnimation("fade", keys);
+    const std::array transitions{GuiTransition_t{.property = EGuiProperty::kBackground, .duration = 1.0f}};
+    const WidgetId_t old = make(EWidget::kLabel, root, {.background = zigzag::gui::rgba(0, 0, 0), .transitions = transitions});
+    ASSERT_TRUE(ui->bind(old, EGuiBind::kText, "player", "name"));
+    ui->setValue("player", "name", GuiValue_t{std::string{"Ada"}});
+    frame();
+    ASSERT_TRUE(ui->playAnimation(old, "fade", {.duration = 1.0f}));
+    ui->setStyle(old, {.background = zigzag::gui::rgba(200, 0, 0)});
+    frame(0.1f);
+    ASSERT_EQ(ui->stats().animations, 2u);  // the transition and the keyframes
+
+    ui->destroy(old);
+    const WidgetId_t fresh = ui->create(EWidget::kLabel, root);
+    ASSERT_EQ(fresh.index, old.index);  // the same slot
+    ui->setValue("player", "name", GuiValue_t{std::string{"Bob"}});
+    events();
+    frame(2.0f);
+    EXPECT_EQ(ui->stats().animations, 0u);
+    EXPECT_EQ(ui->stats().bindingsApplied, 0u);
+    EXPECT_FALSE(ui->animating(fresh));
+    EXPECT_TRUE(ui->text(fresh).empty());
+    EXPECT_FALSE(ui->resolvedStyle(fresh).opacity.has_value());
+    EXPECT_TRUE(eventsOf(EGuiEvent::kAnimationEnd).empty());
+}
+
 TEST_F(Gui, ListRowsFollowAnArrayModel) {
     const WidgetId_t list = make(EWidget::kList, root, {.width = dp(200), .height = dp(100)});
     ui->setListRows(list, 0, 20.0f);
@@ -1385,6 +1413,23 @@ TEST_F(Gui, ScreenFileBuildsATreeWithItsStyleSheet) {
     ui->unloadScreen(request);
     EXPECT_FALSE(ui->alive(menu));
     EXPECT_FALSE(ui->screenWidget(request).valid());
+}
+
+TEST_F(Gui, ShutdownDropsALoadThatIsStillPending) {
+    const uint32_t dropped = ui->loadScreen("gui/test_screen.json", root);
+    ASSERT_NE(dropped, 0u);
+    ui->shutdown();  // the job runs on; its result arrives after the next initialize
+    ASSERT_TRUE(ui->initialize(GuiDesc_t{.draw2d = &draw2d, .text = text, .defaultFamily = family})) << ui->lastError();
+    root = ui->createRoot(GuiRootDesc_t{.name = "screen", .size = {800.0f, 600.0f}});
+    EXPECT_FALSE(waitForScreen(ui, dropped, std::chrono::milliseconds(300)).has_value());
+    EXPECT_EQ(ui->childCount(root), 0u);
+
+    const uint32_t request = ui->loadScreen("gui/test_screen.json", root);
+    ASSERT_NE(request, 0u);
+    const std::optional<GuiEvent_t> done = waitForScreen(ui, request);
+    ASSERT_TRUE(done.has_value());
+    EXPECT_EQ(done->type, EGuiEvent::kScreenLoaded) << done->text;
+    EXPECT_EQ(ui->childCount(root), 1u);
 }
 
 TEST_F(Gui, BrokenScreenFilesReportWhereAndBuildNothing) {

@@ -1,3 +1,4 @@
+#include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_log.hpp"
 #include "engine/interface/i_vars.hpp"
 #include "engine/postfx/post_fx.hpp"
@@ -22,15 +23,6 @@ struct FrameUniforms_t {
     glm::vec4 time{0.0f};
     glm::vec4 camera{0.0f};
 };
-
-EShaderTarget targetFor(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
 
 glm::vec4 sizeVector(const PostImage_t& image) {
     const float width = static_cast<float>(std::max(image.width, 1u));
@@ -147,29 +139,15 @@ void CPostFx::refreshShader(PostShader_t& shader) {
     }
     shader.version = state.version;  // tried once per version, even if the GPU refuses it
 
-    const GpuCaps_t& caps = m_graphics->capabilities();
-    const ShaderBytecode_t* code = m_shaders->bytecode(shader.id, targetFor(caps.shaderFormat));
-    const ShaderReflection_t* reflection = m_shaders->reflection(shader.id);
-    if (code == nullptr || reflection == nullptr) {
-        fail("shader: no bytecode for this device");
-        return;
-    }
-    const GpuShaderHandle_t created = m_graphics->createShader({
-        .stage = shader.kind == EShaderKind::kVertex ? EShaderStage::kVertex : EShaderStage::kFragment,
-        .format = caps.shaderFormat,
-        .code = std::as_bytes(std::span{code->bytes}),
-        .entryPoint = code->entry.c_str(),
-        .uniformBufferCount = reflection->uniformBufferCount(),
-        .samplerCount = reflection->samplerCount(),
-        .storageBufferCount = reflection->storageBufferCount(),
-        .debugName = "postfx",
-    });
+    const EShaderStage stage = shader.kind == EShaderKind::kVertex ? EShaderStage::kVertex : EShaderStage::kFragment;
+    std::string error;
+    const GpuShaderHandle_t created = makeGpuShader(*m_graphics, *m_shaders, shader.id, stage, "postfx", error);
     if (!created.valid()) {
-        fail(std::string{"shader: createShader failed: "} + m_graphics->lastError());
+        fail("shader: " + error);
         return;
     }
     const GpuShaderHandle_t old = std::exchange(shader.gpu, created);
-    shader.samplerCount = reflection->samplerCount();
+    shader.samplerCount = m_shaders->reflection(shader.id)->samplerCount();
     if (shader.kind == EShaderKind::kVertex) {
         for (const PostPipeline_t& pipeline : m_pipelines) {
             m_graphics->destroy(pipeline.pipeline);

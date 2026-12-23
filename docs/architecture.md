@@ -14,6 +14,7 @@ src/
                      render_types.hpp, network_task.hpp
     core/            core.dll, linked: shared types and math (mesh types, tick constants, camera, ray, primitives,
                      launch options, animation data types, 2D data and math, process exit)
+    host/            `host` static lib for executables: services, modules by name, wiring (host.md)
     engine/          engine.dll: the runtime (EngineFactory001: IEngineToServer, IEngineToClient)
     log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/ replication/
     crypto/ secrets/ compression/ animation/ world/ visibility/
@@ -41,6 +42,7 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 | --- | --- | --- | --- |
 | `interface` | **static lib** | | CreateInterface registry, `queryInterface<T>`, `CModule` (dlopen / LoadLibrary), all interface definitions, `net::Task` coroutine helpers |
 | `core` | shared, **linked** | (headers) | Plain shared types and math used by everything. No interface |
+| `host` | **static lib**, linked by executables | (headers) | `CHost`, `createSessionNetworks`, `startDrawing`. Optional. See [host.md](host.md) |
 | `engine` | shared | `EngineFactory001` | The runtime: the server and client ends of a session (`IEngineToServer`, `IEngineToClient`), as many as a process needs. See [session.md](session.md) |
 | `files` | shared | `Files001` | Virtual file system: mounts, reading, writing, watching. Bound to every module. See [files.md](files.md) |
 | `compression` | shared | `Compression001` | zstd, LZ4, gzip, zlib, Brotli. See [compression.md](compression.md) |
@@ -73,14 +75,14 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 | `vars` | shared | `VarsFactory001` | Typed settings, console commands, profiles. See [vars.md](vars.md) |
 | `replication` | shared | `ReplicationFactory001` | Snapshots, delta, clock, interpolation, prediction. See [session.md](session.md) |
 
-`interface` is the only static library: the registry it holds must exist once **per module**, so it is compiled into each one. `core.dll` is the only shared library that is linked instead of loaded, and it has no interface on purpose.
+`interface` is static because the registry it holds must exist once **per module**, so it is compiled into each one. `host` is static because it binds the shared services to the executable that links it; no module links it. `core.dll` is the only shared library that is linked instead of loaded, and it has no interface on purpose.
 
 ## Interface system (Source-style CreateInterface)
 
 - Every module exports **one** C function: `void* CreateInterface(const char* name, int* returnCode)`. `ZIGZAG_EXPORT_MODULE()` generates it (and `BindLog`, `BindThreads`, `BindFiles`: the three services every module is handed when it is loaded, see [logging.md](logging.md), [threads.md](threads.md), [files.md](files.md)); it is used once, in the module's `module.cpp`.
 - Classes register themselves in the module-local registry with `ZIGZAG_EXPOSE_INTERFACE(ImplClass, InterfaceType, kVersionName)`. The instance is a function-local `static`: one object for the lifetime of the module, no ownership transfer.
 - Interface names carry a version and every one is at `001`. An interface is changed in place and all callers are fixed; a second version is never added next to the first.
-- **Factories:** where one process needs several instances (a client and a server each need their own physics world and network connection), the module exposes a factory: `IPhysicsFactory::createWorld`, `INetworkFactory::createNetwork`. The factory owns what it creates until the module exits.
+- **Factories:** where one process needs several instances (a client and a server each need their own physics world and network connection), the module exposes a factory: `IPhysicsFactory::createWorld`, `INetworkFactory::createNetwork`. The factory owns what it creates until the module exits, or until `destroyWorld` where there is one.
 - Interface pointers travel as `void*`; `queryInterface<T>` does the `static_cast` in one place.
 - Loaded modules stay open until the process ends (no `dlclose`).
 - A module cannot look up another module (its registry is its own). When one needs another (`engine` needs `network`, `vars`, `replication`), the host passes the interface pointers in a description struct.
@@ -128,6 +130,8 @@ Shut down in the reverse order. Every frame: `platform->pollEvents()`, `files->p
 
 ## What a host does
 
+The `host` library does all of this in a few calls ([host.md](host.md)). By hand it is:
+
 ```cpp
 zigzag::CModule logModule;
 zigzag::ILog* log = zigzag::startLogging(logModule, engineDir, logConfig);  // log first
@@ -149,7 +153,7 @@ auto* platform = zigzag::queryInterface<zigzag::IPlatform>(&zigzag::resolveInter
 zigzag::exitProcess(log, 0);
 ```
 
-`src/tests/e2e/main.cpp` is a complete, small host.
+`src/tests/e2e/main.cpp` is a complete, small host built on the library.
 
 ## Adding a module
 

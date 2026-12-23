@@ -1,5 +1,6 @@
 #include "engine/draw2d/draw2d.hpp"
 #include "engine/interface/create_interface.hpp"
+#include "engine/interface/gpu_shader.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,15 +26,6 @@ struct FragmentUniforms_t {
     glm::vec4 clipRect{0.0f};
     glm::vec4 params{0.0f};  // clip radius, mode, rounded clip on, unused
 };
-
-[[nodiscard]] EShaderTarget shaderTarget(EGpuShaderFormat format) {
-    switch (format) {
-        case EGpuShaderFormat::kSpirv: return EShaderTarget::kSpirv;
-        case EGpuShaderFormat::kMsl: return EShaderTarget::kMsl;
-        case EGpuShaderFormat::kDxil: return EShaderTarget::kDxil;
-    }
-    return EShaderTarget::kSpirv;
-}
 
 [[nodiscard]] EGpuBlend gpuBlend(EDraw2DBlend blend) {
     switch (blend) {
@@ -380,12 +372,14 @@ bool CDraw2D::shadersReady() {
         }
         return haveShaders;
     }
-    const GpuShaderHandle_t newVertex = createShader(m_vertexId, EShaderStage::kVertex);
-    const GpuShaderHandle_t newFragment = createShader(m_fragmentId, EShaderStage::kFragment);
+    std::string error;
+    const GpuShaderHandle_t newVertex = makeGpuShader(*m_graphics, *m_shaders, m_vertexId, EShaderStage::kVertex, "draw2d", error);
+    const GpuShaderHandle_t newFragment = makeGpuShader(*m_graphics, *m_shaders, m_fragmentId, EShaderStage::kFragment, "draw2d", error);
     if (!newVertex || !newFragment) {
+        m_lastError = "draw2d: " + error;
         m_graphics->destroy(newVertex);
         m_graphics->destroy(newFragment);
-        return haveShaders;  // error set by createShader; keep the old objects if there are any
+        return haveShaders;  // keep the old objects if there are any
     }
     destroyPipelines();
     m_graphics->destroy(m_vertexShader);
@@ -395,28 +389,6 @@ bool CDraw2D::shadersReady() {
     m_vertexVersion = vertex.version;
     m_fragmentVersion = fragment.version;
     return true;
-}
-
-GpuShaderHandle_t CDraw2D::createShader(ShaderId_t id, EShaderStage stage) {
-    const EGpuShaderFormat format = m_graphics->capabilities().shaderFormat;
-    const ShaderBytecode_t* code = m_shaders->bytecode(id, shaderTarget(format));
-    const ShaderReflection_t* reflection = m_shaders->reflection(id);
-    if (code == nullptr || reflection == nullptr) {
-        m_lastError = "draw2d: no bytecode for this device's shader format";
-        return {};
-    }
-    const GpuShaderHandle_t shader = m_graphics->createShader({.stage = stage,
-                                                               .format = format,
-                                                               .code = std::as_bytes(std::span(code->bytes)),
-                                                               .entryPoint = code->entry.c_str(),
-                                                               .uniformBufferCount = reflection->uniformBufferCount(),
-                                                               .samplerCount = reflection->samplerCount(),
-                                                               .storageBufferCount = reflection->storageBufferCount(),
-                                                               .debugName = "draw2d"});
-    if (!shader) {
-        m_lastError = std::string("draw2d: createShader: ") + m_graphics->lastError();
-    }
-    return shader;
 }
 
 // One pipeline per target format and blend mode, made the first time a flush needs it.

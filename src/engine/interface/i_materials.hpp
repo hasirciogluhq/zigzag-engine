@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/interface/graphics_types.hpp"
-#include "engine/interface/i_shader_compiler.hpp"
+#include "engine/interface/shader_types.hpp"
 
 #include <array>
 #include <cstddef>
@@ -36,7 +36,7 @@ class IVars;
 // ===========================================================================================================
 // SLOT CONVENTION (fixed; every material shader and every renderer / lighting module follows it)
 //
-// Register spaces are the ones of i_shader_compiler.hpp: vertex textures space0, vertex uniforms space1,
+// Register spaces are the ones of shader_types.hpp: vertex textures space0, vertex uniforms space1,
 // fragment textures space2, fragment uniforms space3. HLSL of the blocks: assets/shaders/material_common.hlsli
 // (view, object, bones) and material_light2d.hlsli (2D lights). C++ mirrors: the Material*Block_t structs below
 // (same layout, float4 / float4x4 only, no padding).

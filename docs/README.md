@@ -3,6 +3,7 @@
 | Page | What it covers |
 | --- | --- |
 | [architecture.md](architecture.md) | Source layout, the modules, the CreateInterface system, how a host loads the engine |
+| [host.md](host.md) | The `host` library: start the engine, offline / listen / client / dedicated sessions, wiring of the drawing modules |
 | [building.md](building.md) | Toolchain, libraries, build commands, output folders, platform status |
 | [testing.md](testing.md) | Unit and end-to-end tests: where they live, how to run and write them |
 | [platform.md](platform.md) | `platform.dll`: window, displays, events, keyboard, mouse, gamepads, touch, sensors, clipboard, system, dialogs |
@@ -27,7 +28,7 @@
 | [threads.md](threads.md) | `threads.dll`: the shared worker pool, main-thread queue, named threads, locks |
 | [security.md](security.md) | `crypto.dll`, `secrets.dll`, encrypted connections |
 | [vars.md](vars.md) | `vars.dll`: typed variables, layers, console commands, profiles, config files |
-| [physics.md](physics.md) | `physics.dll`: static boxes, character capsules, ray tests |
+| [physics.md](physics.md) | `physics.dll`: rigid bodies, characters, queries, events, state for rollback (all in bulk) |
 | [animation.md](animation.md) | `animation.dll`: skinned models, clips, animators, graphs, IK, 2D frame clips |
 | [gameplay.md](gameplay.md) | Engine-level helpers a game builds on: launch options, primitive meshes, particles, audio |
 | [logging.md](logging.md) | `log.dll`, the log macros, levels, process exit |

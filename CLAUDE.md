@@ -19,7 +19,7 @@ An **example game** sits in `./example-game` (its own `CLAUDE.md` and `xmake.lua
 - File edits: use the built-in Read/Edit/Write tools, not sed/python replacement scripts.
 - **NO backward compatibility. Ever.** When an API changes, change it, delete the old one, and update every engine caller and test in the same change. No `Foo002 : Foo`, shims, deprecated wrappers or aliases.
 - **Interface versions are never bumped unless the user explicitly asks.** Every interface is at `001`.
-- **Everything in the engine is a shared library** behind an interface. Two exceptions: `interface` (static: the CreateInterface registry must be local to each module) and `core` (shared, but linked and without an interface: plain types and math). The engine has no executables except its tests. **Modules never link each other** (only `core`).
+- **Everything in the engine is a shared library** behind an interface. Three exceptions: `interface` (static: the CreateInterface registry must be local to each module), `core` (shared, but linked and without an interface: plain types and math) and `host` (static, optional, linked by executables only: starts the services, loads modules, wires the drawing modules and the session transports; `docs/host.md`). The engine has no executables except its tests. **Modules never link each other** (only `core`).
 - **`engine.dll` is the runtime** (`EngineFactory001` → `IEngineToServer`, `IEngineToClient`): everything a game's client and server send each other goes through it. A process may be server, client or both (loopback networks, `docs/networking.md`).
 - **The engine never includes game code** and knows no game rules. When a decision is the user's (which clip plays, what a button does), the engine exposes data and math and leaves the decision out.
 - **Identity and authentication are the game's.** The engine carries opaque bytes and waits for the game's `accept` / `reject`; it never decides who a player is (no passwords, names or accounts in engine code).
@@ -38,6 +38,7 @@ Include root is `src/`.
 ```
 xmake.lua            engine targets + unit_tests + e2e_tests; includes example-game/ only if the folder exists
 src/engine/          interface/ (static lib: registry + all i_*.hpp), core/ (core.dll: linked; shared types and math),
+                     host/ (static lib for executables: services, module loading, wiring),
                      engine/ (engine.dll: the runtime, both ends of a session),
                      log/ threads/ files/ platform/ particles/ assets/ audio/ physics/ physics2d/ network/ vars/
                      replication/ crypto/ secrets/ compression/ animation/ world/ visibility/

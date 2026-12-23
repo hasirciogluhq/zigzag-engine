@@ -24,18 +24,20 @@ Plain engine code with no module loaded: math, parsing, data, the registry. The 
 | `primitives_test.cpp` | box and plane meshes, `files::find` with no module loaded |
 | `interface_test.cpp` | `ZIGZAG_EXPOSE_INTERFACE`, `queryInterface`, `resolveInterface`, `CModule` |
 | `network_task_test.cpp` | `net::Task` / `net::nextEvent` with a fake `INetwork` |
+| `gpu_shader_test.cpp` | `shaderTargetOf`, `makeGpuShader` with a fake device |
 | `wire_test.cpp` | `wire::put`, `wire::CReader` (packet bytes) |
 
 ## End-to-end tests (`src/tests/e2e/`)
 
 These load the **real DLLs** from `out/.../engine` and use them only through their interfaces, exactly like a host.
 
-- `main.cpp` is the host: it starts `log.dll` first, then `threads.dll` and `files.dll`, runs the tests and ends with `exitProcess`.
+- `main.cpp` is the host: a `CHost` ([host.md](host.md)) starts log, threads and files; it runs the tests and ends with `CHost::exit`.
 - `modules.hpp`: `e2e::module(name)` loads a module once; `e2e::interfaceOf<T>(module, interfaceName)` returns its interface.
 
 | File | Suites | What is exercised |
 | --- | --- | --- |
 | `modules_test.cpp` | `Modules` | Every module loads, exposes its interface, refuses other names, is found by `resolveInterface` |
+| `host_test.cpp` | `Host`, `HostSession`, `HostDrawing` | Services and module loading; a player joining offline, on a listen server, as a client and on a dedicated server; drawing modules started, partly started, refused and restarted |
 | `log_test.cpp` | `Log` | Levels, category overrides, messages reaching the file |
 | `network_test.cpp` | `Network` | A server and a client over 127.0.0.1: handshake, reliable, unreliable, broadcast, size limit, fake lag / loss, disconnect. `Loopback`: the same without sockets (events, limits, fake lag / loss, last words), and a combined network serving a local and a remote peer |
 | `threads_test.cpp` | `Threads`, `NonBlockingConnect` | Jobs, waiting, priorities, parallel loops, main-thread queue, named threads, locks, global mutexes; connecting without blocking |
@@ -48,11 +50,11 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 | `vars_test.cpp` | `Vars` | Types, ranges, layers, commit, callbacks, flags, console, profiles, files, launch arguments, replication |
 | `replication_test.cpp` | `Replication`, `Prediction` | Delta, lost packets, removal, relevance, send interval, budget, interpolation, extrapolation, clock; predict / reconcile |
 | `session_test.cpp` | `Session` | `engine.dll`: a server end and a client end over 127.0.0.1 (`LocalSession`: on loopback, with fake lag and resume; `ListenSession`: host on loopback plus a remote player): joining decided by the game, messages, console, state, inputs, replicated variables, kick, broken connections (suspend / resume, reliable traffic kept, timeouts, giving up) |
-| `physics_test.cpp` | `Physics` | Falling, walking, walls, sliding, ray tests, teleport, character collisions |
+| `physics_test.cpp` | `Physics` | Bodies, layers, sensors, contacts, characters (walking, walls, crouching), rays, bulk calls, saved and restored state, server and client worlds |
 | `assets_test.cpp` | `Assets` | `models/robot.glb`: mesh, skeleton, clips, cache, posing |
 | `particles_test.cpp` | `Particles` | Emit, update, lifetime, clear |
 | `platform_test.cpp` | `System`, `Desktop`, `PlatformWindow` | System information, displays, clipboard, a real window, and input |
-| `window_test.cpp` | renderer suites | The 3D renderer on the real modules (graphics, shaders, materials, lighting, postfx, visibility, text): views, render-to-texture, instancing, culling, lit and shadowed pixels, transparency, skinning, world-space text, post stacks, debug lines |
+| `window_test.cpp` | renderer suites | The 3D renderer on the real modules (graphics, shaders, materials, lighting, postfx, visibility, text): views, render-to-texture, instancing, culling, LOD meshes, lit and shadowed pixels, transparency, skinning, world-space text, post stacks, debug lines |
 | `graphics_test.cpp` | `Graphics` | The GPU device: textures, buffers, pipelines, passes, scissor, blending, read-back, stale handles |
 | `shaders_test.cpp` | `Shaders` | HLSL → SPIR-V / MSL, reflection, errors with file and line, includes, variants, the cache, hot reload |
 | `materials_test.cpp` | `Materials` | Templates, instances, parameters, material files, fallback and error materials, hot reload |
