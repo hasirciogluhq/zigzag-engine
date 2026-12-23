@@ -3,8 +3,8 @@
 | Page | What it covers |
 | --- | --- |
 | [architecture.md](architecture.md) | Source layout, the modules, the CreateInterface system, how a host loads the engine |
-| [host.md](host.md) | The `host` library: start the engine, offline / listen / client / dedicated sessions, wiring of the drawing modules |
-| [building.md](building.md) | Toolchain, libraries, build commands, output folders, platform status |
+| [host.md](host.md) | The `host` library: start the engine, mount the game's files, offline / listen / client / dedicated sessions, wiring of the drawing modules |
+| [building.md](building.md) | Toolchain, libraries, build commands, output folders, shipping a game, platform status |
 | [testing.md](testing.md) | Unit and end-to-end tests: where they live, how to run and write them |
 | [platform.md](platform.md) | `platform.dll`: window, displays, events, keyboard, mouse, gamepads, touch, sensors, clipboard, system, dialogs |
 | [graphics.md](graphics.md) | `graphics.dll`: the only GPU owner (device, textures, buffers, pipelines, passes, read-back) |
@@ -22,7 +22,7 @@
 | [physics2d.md](physics2d.md) | `physics2d.dll`: Box2D bodies, joints, queries, character mover, tile colliders |
 | [networking.md](networking.md) | `network.dll`: TCP + UDP on one port, handshake, events, coroutines |
 | [session.md](session.md) | `engine.dll` (`EngineFactory001`: server and client ends) and `replication.dll`: built-in / listen / dedicated server, joining, snapshots, delta, interpolation, prediction |
-| [files.md](files.md) | `files.dll`: mounts, reading, writing, file watching |
+| [files.md](files.md) | `files.dll`: mounts, reading, writing, file watching, pack files and the `zigzag_pack` tool |
 | [compression.md](compression.md) | `compression.dll`: zstd, LZ4, gzip, zlib, Brotli |
 | [world.md](world.md) | `world.dll`: entities, transform hierarchy, pawn / controller |
 | [map.md](map.md) | `map.dll`: maps as data (entities, properties, chunks), JSON and binary files, validation, spawning |

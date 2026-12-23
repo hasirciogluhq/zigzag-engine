@@ -45,6 +45,7 @@ local function is_gcc_like()
 end
 
 -- Output layout: out/<plat>-<arch>-<mode>/engine/  engine DLLs
+--               out/<plat>-<arch>-<mode>/tools/   command line tools (zigzag_pack)
 --               out/<plat>-<arch>-<mode>/tests/   engine tests
 --               out/<plat>-<arch>-<mode>/game/    the example game, when example-game/ exists (example-game/xmake.lua)
 -- Build intermediates stay in xmake's own build/<plat>/<arch>/<mode> layout.
@@ -388,6 +389,20 @@ target("physics")
     engine_rpath()
 
 -- ===========================================================================
+-- TOOLS (tools/): command line programs for building games. They use the engine like any host.
+-- ===========================================================================
+
+-- zigzag_pack: folders -> one pack file (docs/files.md). Runs from the build tree (../engine) and from an installed
+-- package (bin/ next to lib/).
+target("zigzag_pack")
+    set_kind("binary")
+    set_targetdir(outdir .. "/tools")
+    add_deps("core", "interface", "host")
+    add_deps("log", "threads", "files", "compression", {inherit = false})
+    add_files("tools/pack/*.cpp")
+    add_rpathdirs("@loader_path/../engine", "@loader_path/../lib")
+
+-- ===========================================================================
 -- ENGINE TESTS (src/tests/): depend on the engine only.
 -- ===========================================================================
 
@@ -414,7 +429,7 @@ target("e2e_tests")
     add_deps("log", "network", "platform", "render", "particles", "assets", "audio", "physics", "vars", "replication", "engine",
              "crypto", "secrets", "threads", "files", "compression", "animation", "world", "visibility",
              "graphics", "shadercompiler", "shaders", "text", "draw2d", "materials", "lighting", "postfx", "gui", "debugui",
-             "physics2d", "render2d", "map", "profiler", {inherit = false})
+             "physics2d", "render2d", "map", "profiler", "zigzag_pack", {inherit = false})
     add_files("src/tests/e2e/*.cpp")
     -- libsdl3: platform_test.cpp and debugui_test.cpp post the events a keyboard, mouse or touch screen would send.
     -- imgui: debugui_test.cpp calls ImGui directly on debugui's context.

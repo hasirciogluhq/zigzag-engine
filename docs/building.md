@@ -38,7 +38,58 @@ xmake run e2e_tests     # one suite: xmake run e2e_tests --gtest_filter=Physics.
 
 Build only the engine and its tests (skips `./example-game`): `xmake build unit_tests e2e_tests`.
 
-Output goes to `out/<plat>-<arch>-<mode>/{engine,tests,logs}`.
+Output goes to `out/<plat>-<arch>-<mode>/{engine,tools,tests,logs}`.
+
+## Shipping a game
+
+`xmake/rules/game.lua` is the build rule of a game that uses the engine as an xmake package:
+
+```lua
+add_requires("zigzag-engine")
+
+target("mygame")
+    set_kind("binary")
+    add_rules("@zigzag-engine/game")
+    add_files("src/*.cpp")
+    add_packages("zigzag-engine")
+    set_values("zigzag.assets", "assets")              -- folders of files (default: assets); a later one wins
+    set_values("zigzag.exclude", "*.psd", "source/*")  -- optional: never shipped
+    set_values("zigzag.files", "LICENSE.txt")          -- optional: copied as they are next to the executable
+```
+
+The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care which build it is:
+
+| Mode | What the rule makes |
+| --- | --- |
+| debug | Next to the executable: `engine/` (the modules) and `assets.mounts`, which names the package's and the game's asset folders. They are mounted in place: nothing is copied, an edited file is hot-reloaded |
+| any other | `build/dist/<target>-<plat>-<arch>/`: the executable, `engine/`, `engine.pack` (the engine's shaders and fonts), `<target>.pack` (everything in the asset folders). No loose assets. **This folder is what ships** |
+
+- `xmake run` starts the debug executable, or the one in the shipped folder.
+- A pack is rebuilt only when one of its files changed. `patches/` and `mods/` in the shipped folder are left alone.
+- **macOS:** the libraries the modules take from Homebrew (Assimp, SDL3, ...) are copied into `engine/` and the binaries are pointed at the copies and signed ad hoc, so the folder runs on a Mac without Homebrew. Signing with a developer identity and notarization are the game's.
+- **Linux, Windows:** the rule copies the modules but not the system libraries they need; not run there yet.
+- The debug file `assets.mounts` holds paths of the build machine: never ship a debug build.
+
+### In a package recipe
+
+The recipe must install the tool, the engine's assets and the rule next to the modules:
+
+```lua
+on_install(function (package)
+    local targets = {"zigzag_pack"}                                      -- -> bin/zigzag_pack
+    for _, dir in ipairs(os.dirs("src/engine/*")) do
+        table.insert(targets, path.filename(dir))                        -- -> lib/
+    end
+    import("package.tools.xmake").install(package, {kind = "shared"}, {target = targets})
+    os.cp("assets/shaders", package:installdir("assets"))                -- -> engine.pack
+    os.cp("assets/fonts", package:installdir("assets"))
+    os.rm(path.join(package:installdir("assets"), "shaders", "test_*"))  -- test fixtures
+    os.cp("xmake/rules/*.lua", package:installdir("rules"))              -- -> add_rules("@zigzag-engine/game")
+    -- ... and the headers of interface, core and host
+end)
+```
+
+xmake loads the files in a package's `rules/` folder by itself; the package must be called `zigzag-engine`.
 
 ## Platforms
 

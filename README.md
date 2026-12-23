@@ -23,7 +23,7 @@ Everything is under [docs/](docs/README.md):
 | | |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Layout, modules, the interface system |
-| [Building](docs/building.md) | Toolchain, libraries, platforms |
+| [Building](docs/building.md) | Toolchain, libraries, platforms, shipping a game |
 | [Testing](docs/testing.md) | Unit and end-to-end tests |
 | [Platform](docs/platform.md) | Window, displays, input devices, system |
 | [Graphics](docs/graphics.md), [shaders](docs/shaders.md), [materials](docs/materials.md), [lighting](docs/lighting.md), [post effects](docs/postfx.md) | The GPU and everything a picture is made of |
@@ -35,7 +35,7 @@ Everything is under [docs/](docs/README.md):
 | [Variables](docs/vars.md) | Typed settings, console, profiles |
 | [Threads](docs/threads.md) | Shared worker pool, main-thread queue, locks |
 | [Encryption and secrets](docs/security.md) | Encrypted connections, secrets at rest |
-| [Files](docs/files.md) | Mounts, reading, writing, file watching |
+| [Files](docs/files.md) | Mounts, reading, writing, file watching, pack files |
 | [Compression](docs/compression.md) | zstd, LZ4, gzip, zlib, Brotli |
 | [World](docs/world.md) | Entities, transform hierarchy, pawn / controller |
 | [Maps](docs/map.md) | Maps as data: entities, properties, chunks, JSON and binary files, spawning |

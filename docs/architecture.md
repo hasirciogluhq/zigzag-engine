@@ -24,6 +24,8 @@ src/
   tests/
     unit/            no module loaded: core.dll + interface code
     e2e/             loads the real DLLs and uses them through interfaces
+tools/               command line programs for building games: pack/ (zigzag_pack, files.md)
+xmake/rules/         build rules for games, installed by the package recipe (building.md, "Shipping a game")
 assets/              engine files: shaders/ (HLSL), fonts/, and test fixtures (models/, 2d/, materials/, gui/)
 docs/                this documentation
 ```
@@ -43,7 +45,7 @@ On Windows a module is `engine.dll`; on macOS `libengine.dylib`; on Linux and An
 | --- | --- | --- | --- |
 | `interface` | **static lib** | | CreateInterface registry, `queryInterface<T>`, `CModule` (dlopen / LoadLibrary), all interface definitions, `net::Task` coroutine helpers |
 | `core` | shared, **linked** | (headers) | Plain shared types and math used by everything. No interface |
-| `host` | **static lib**, linked by executables | (headers) | `CHost`, `createSessionNetworks`, `startDrawing`. Optional. See [host.md](host.md) |
+| `host` | **static lib**, linked by executables | (headers) | `CHost`, `mountGameFiles`, `createSessionNetworks`, `startDrawing`. Optional. See [host.md](host.md) |
 | `engine` | shared | `EngineFactory001` | The runtime: the server and client ends of a session (`IEngineToServer`, `IEngineToClient`), as many as a process needs. See [session.md](session.md) |
 | `files` | shared | `Files001` | Virtual file system: mounts, reading, writing, watching. Bound to every module. See [files.md](files.md) |
 | `compression` | shared | `Compression001` | zstd, LZ4, gzip, zlib, Brotli. See [compression.md](compression.md) |
@@ -168,4 +170,4 @@ zigzag::exitProcess(log, 0);
 
 ## Output layout
 
-`out/<plat>-<arch>-<mode>/engine/` holds the engine DLLs, `out/.../tests/` the test executables, `out/.../logs/` log files. Everything outside `engine/` finds the engine through an rpath of `../engine`. Intermediate files stay in xmake's `build/`.
+`out/<plat>-<arch>-<mode>/engine/` holds the engine DLLs, `out/.../tools/` the command line tools, `out/.../tests/` the test executables, `out/.../logs/` log files. Everything outside `engine/` finds the engine through an rpath of `../engine`. Intermediate files stay in xmake's `build/`.

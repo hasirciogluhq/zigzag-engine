@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -109,7 +110,7 @@ protected:
     // folder packed into root/<name>, through whatever compression is handed in.
     fs::path pack(const fs::path& folder, const std::string& name, const PackOptions_t& options = {}) {
         const fs::path file = root / name;
-        const auto built = fileSystem->buildPack(folder, file, options);
+        const auto built = fileSystem->buildPack(std::array{PackSource_t{.folder = folder}}, file, options);
         EXPECT_TRUE(built.has_value()) << built.error();
         return file;
     }
@@ -683,10 +684,42 @@ TEST_F(Files, AWatchOnAPackEntryNeverFires) {
 }
 
 TEST_F(Files, BuildPackRefusesBadInput) {
-    EXPECT_FALSE(fileSystem->buildPack(root / "no_such_folder", root / "x.zzpk").has_value());
+    const auto build = [&](const PackSource_t& source, const fs::path& pack, const PackOptions_t& options = {}) {
+        return fileSystem->buildPack(std::array{source}, pack, options).has_value();
+    };
+    EXPECT_FALSE(build({.folder = root / "no_such_folder"}, root / "x.zzpk"));
     const fs::path folder = makeFolder("inside", {{"a.txt", "a"}});
-    EXPECT_FALSE(fileSystem->buildPack(folder, folder / "self.zzpk").has_value()) << "a pack inside the folder it packs";
+    EXPECT_FALSE(build({.folder = folder}, folder / "self.zzpk")) << "a pack inside the folder it packs";
     EXPECT_FALSE(fs::exists(folder / "self.zzpk"));
+    EXPECT_FALSE(build({.folder = folder, .mountPoint = "../up"}, root / "x.zzpk"));
+    EXPECT_FALSE(build({.folder = folder}, root / "x.zzpk", {.include = {"*.png"}})) << "nothing left to pack";
+    EXPECT_FALSE(fileSystem->buildPack({}, root / "x.zzpk").has_value()) << "no source";
+    EXPECT_FALSE(fs::exists(root / "x.zzpk"));
+}
+
+TEST_F(Files, BuildPackMergesFoldersAndFiltersByPattern) {
+    const fs::path base = makeFolder("base", {{"a.txt", "base"}, {"sub/b.txt", "base"}, {"sub/b.psd", "raw"}, {"raw/deep/c.txt", "raw"}});
+    const fs::path over = makeFolder("over", {{"a.txt", "over"}, {"new.txt", "over"}});
+    const fs::path mod = makeFolder("mod", {{"map.txt", "mod"}});
+    const fs::path file = root / "merged.zzpk";
+    const auto built = fileSystem->buildPack(std::array{PackSource_t{.folder = base}, PackSource_t{.folder = over},
+                                                        PackSource_t{.folder = mod, .mountPoint = "mods/castle"}},
+                                             file, {.exclude = {"*.psd", "raw/*"}});
+    ASSERT_TRUE(built.has_value()) << built.error();
+    const auto contents = fileSystem->packContents(file);
+    ASSERT_TRUE(contents.has_value()) << contents.error();
+    std::vector<std::string> paths;
+    for (const PackFile_t& item : *contents) {
+        paths.push_back(item.path);
+    }
+    EXPECT_EQ(paths, (std::vector<std::string>{"a.txt", "mods/castle/map.txt", "new.txt", "sub/b.txt"}));
+    ASSERT_TRUE(mount(file, 100));
+    EXPECT_EQ(text("a.txt"), "over") << "the later folder wins";
+    EXPECT_EQ(text("mods/castle/map.txt"), "mod");
+
+    ASSERT_TRUE(fileSystem->buildPack(std::array{PackSource_t{.folder = base}}, root / "only.zzpk", {.include = {"sub/*"}, .exclude = {"*.psd"}}));
+    ASSERT_TRUE(fileSystem->packContents(root / "only.zzpk").has_value());
+    EXPECT_EQ(fileSystem->packContents(root / "only.zzpk")->size(), 1u) << "exclude wins over include";
 }
 
 }  // namespace

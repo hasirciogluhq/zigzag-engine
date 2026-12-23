@@ -43,7 +43,8 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 | `network_test.cpp` | `Network` | A server and a client over 127.0.0.1: handshake, reliable, unreliable, broadcast, size limit, fake lag / loss, disconnect. `Loopback`: the same without sockets (events, limits, fake lag / loss, last words), and a combined network serving a local and a remote peer |
 | `threads_test.cpp` | `Threads`, `NonBlockingConnect` | Jobs, waiting, priorities, parallel loops, main-thread queue, named threads, locks, global mutexes; connecting without blocking |
 | `crypto_test.cpp` | `Crypto`, `SecureNetwork`, `Secrets` | Key exchange, sealing, signatures; encrypted connections and server identity; vaults (wrong password, tampering, key protection) |
-| `files_test.cpp` | `Files` | Mount priority, refused paths, atomic writes, listing, async reads, file watching |
+| `files_test.cpp` | `Files` | Mount priority, refused paths, atomic writes, listing, async reads, file watching, packs |
+| `pack_test.cpp` | `Pack` | The `zigzag_pack` program: round trip, same input = same bytes, errors and exit codes, damaged packs; `mountGameFiles`: which pack overrides which; shaders, fonts, materials and models read from a pack only |
 | `compression_test.cpp` | `Compression` | Every codec: round trips, corrupt input, output limit, format detection, streams, dictionaries |
 | `animation_test.cpp` | `Animation` | Pose math on a hand-built model, animators, layers and masks, graphs, root motion, events, IK, 2D frame clips |
 | `world_test.cpp` | `World` | Entities and stale handles, hierarchy, names and tags, pawn / controller (possess, take over, view target), events |

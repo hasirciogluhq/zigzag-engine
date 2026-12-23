@@ -24,7 +24,8 @@ files->setCompression(compression);                                    // option
 | Today's search (every `assets/` from the working directory upward) | `mountAssetsUpward()`: the nearest gets priority 0, the next -1, ... (`startFiles` calls it) |
 | Read | `exists`, `read` → bytes, `readText`, `size`, `modified` (pack entries included) |
 | A real path for a library that can only open files itself (no engine module needs this today: `assets` and `audio` read bytes) | `find(relative)`: nothing when the winning file is inside a pack |
-| Ship assets as one file | `buildPack(folder, pack, {.codec, .level})`; `setCompression(ICompression*)` to compress entries and to read compressed packs |
+| Ship assets as one file | The `zigzag_pack` tool or the game rule ([below](#the-pack-tool-zigzag_pack)). In code: `buildPack(sources, pack, {.codec, .level, .include, .exclude})`; `setCompression(ICompression*)` to compress entries and to read compressed packs |
+| Look into a pack that is not mounted | `packContents(pack)`: path, sizes and codec of every file; `verifyPack(pack)`: reads every file and compares its checksum |
 | Read without blocking | `readAsync(relative, done, user)`: read on a worker, `done(result, user)` on the main thread inside `pumpMain()` |
 | Save games, caches, config | `setWriteRoot(folder)`, `write(relative, bytes)`, `remove(relative)` |
 | The files of a folder | `list(folder, pattern)`: merged across mounts, sorted, `*` and `?` in the pattern |
@@ -42,12 +43,38 @@ files->setCompression(compression);                                    // option
 
 ## Packs
 
-A pack is one file holding a folder: `buildPack(folder, pack, options)` writes it, `mount(pack, {priority, mountPoint})` puts it in the tree exactly like a folder (same priority, shadowing and mount point rules; `read`, `readText`, `exists`, `size`, `list`, `readAsync` see its entries like folder files). `mount` tells a pack from a folder by the file's magic bytes.
+A pack is one file holding the files of one or more folders: `buildPack(sources, pack, options)` writes it, `mount(pack, {priority, mountPoint})` puts it in the tree exactly like a folder (same priority, shadowing and mount point rules; `read`, `readText`, `exists`, `size`, `list`, `readAsync` see its entries like folder files). `mount` tells a pack from a folder by the file's magic bytes.
 
 - **Compression** goes through `compression.dll`, which `files.dll` does not link: the host hands it in with `setCompression(ICompression*)`. `PackOptions_t::codec` (default zstd; `std::nullopt` = plain) and `level` choose how entries are compressed; an entry that does not shrink is stored plain. Without compression handed in, `buildPack` stores every entry plain, a pack with compressed entries does not mount (logged), and reading a compressed entry of an already-mounted pack fails with an error.
 - **Reading** never loads the whole pack: `mount` reads the footer and the index; `read` opens the pack, seeks to the entry, reads it, decompresses it with its original size as `maxOutput`, and checks its checksum.
 - **Refused at mount** (logged, `mount` returns false): a file too short, a missing or wrong footer, an index that does not end where the footer starts, an index whose checksum does not match, an entry whose bytes are not between the header and the index, an unknown codec, a path that fails `files::isSafePath`, a path twice, compressed entries without compression. **Refused at read** (a clean error): an entry that can no longer be read (the file was cut), a decompression error, a checksum mismatch.
-- **`buildPack`** walks the folder (sorted paths, `/` separated), writes `<pack>.tmp` and renames it over the pack. It fails on an unreadable file, a file name that is not a safe path, or a pack inside the folder it packs. Folder and pack are real paths, not mounted ones.
+- **`buildPack`** walks the source folders, writes `<pack>.tmp` and renames it over the pack. Each `PackSource_t` may put its files under a `mountPoint`; when two sources have the same path the later one wins. It fails on an unreadable file, a file name that is not a safe path, a pack inside a folder it packs, or when no file is left to pack. Folders and pack are real paths, not mounted ones.
+- **Any file, any layout:** a pack stores bytes under paths and knows nothing about file types.
+- **Patterns** (`include`, `exclude`; exclude wins) use `*` and `?`. Without `/` they are matched against the file name (`*.psd`), with `/` against the whole path in the pack (`shaders/test_*`); `*` crosses `/`, so `source/*` is everything below `source/`.
+- **Deterministic:** entries are sorted by path and no time, user or machine is stored, so the same files, options and codec library give the same bytes.
+- **Overriding:** mount several packs with different priorities; a patch or mod pack holds only the files it changes. `mountGameFiles` ([host.md](host.md)) does it for the usual folders.
+- **Size:** offsets and sizes are 64-bit, so a pack may be far larger than 4 GB, and only the index is kept in memory. One **file** is read (and packed) whole: it must fit in memory twice while packing or reading compressed.
+
+### The pack tool (`zigzag_pack`)
+
+`tools/pack/`, built to `out/<plat>-<arch>-<mode>/tools/`. It does what `buildPack`, `packContents` and `verifyPack` do, from the command line:
+
+```
+zigzag_pack build game.pack assets extra --exclude "*.psd" --exclude "source/*"
+zigzag_pack build mods.pack --at mods/castle castle_files --codec lz4
+zigzag_pack list game.pack       # original size, stored size, codec, path
+zigzag_pack verify game.pack     # reads every file; run it on what you upload
+```
+
+| `build` option | Meaning |
+| --- | --- |
+| `--include <pattern>`, `--exclude <pattern>` | Repeatable; the patterns above |
+| `--at <path>` | The folders after it go under this path in the pack (`""`: the root again) |
+| `--codec <name>`, `--level <n>` | `zstd` (default), `lz4`, `gzip`, `zlib`, `brotli`, `none`; default level: the codec's standard one |
+
+Every command takes `--engine <folder>`: where the engine modules are. Without it the tool looks next to itself, in `../engine` (the build tree), `../lib` (an installed package) and `engine/`. Exit code: 0 done, 1 failed, 2 wrong command line; errors go to stderr.
+
+A game does not call it by hand: the xmake rule does ([building.md](building.md#shipping-a-game)).
 
 ### Format (version 1)
 
@@ -66,3 +93,5 @@ A plain entry has stored size = original size. The index starts right after the 
 
 - Watching polls modification times; it does not use the operating system's change notifications.
 - `list` does not enter sub folders and returns files only.
+- `read` gives a whole file; there is no reading in pieces (streaming a file larger than memory).
+- `IVars::loadFile` opens a real path, not a mounted one: a config file that ships goes next to the executable, not in a pack.

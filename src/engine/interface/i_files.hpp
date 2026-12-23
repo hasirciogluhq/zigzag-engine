@@ -23,7 +23,7 @@ class IVars;
 // What it gives:
 //   mounts     folders and pack files that together make one tree; a higher priority (or, at equal priority, a later
 //              mount) shadows a lower one. A mount point puts a folder or pack under a sub path ("mods/castle").
-//   packs      one archive file mounted like a folder (buildPack() makes one from a folder; entries compressed through
+//   packs      one archive file mounted like a folder (buildPack() makes one from folders; entries compressed through
 //              the ICompression the host hands in with setCompression())
 //   read       exists / find / read / readText / size / modified, and readAsync (a job; the result on the main thread)
 //   write      one write root (saves, caches, config); write() goes through a temporary file and a rename
@@ -59,10 +59,28 @@ struct Mount_t {
     bool pack = false;  // folder is a pack file
 };
 
-// buildPack(): how entries are stored. An entry that does not shrink is stored plain either way.
+// One folder that goes into a pack (a real path, not a mounted one).
+struct PackSource_t {
+    std::filesystem::path folder;
+    std::string mountPoint;  // "" = the pack's root; "mods/castle" = the folder's files get that prefix in the pack
+};
+
+// buildPack(): what goes in and how it is stored. An entry that does not shrink is stored plain either way.
+// A pattern without '/' is matched against the file name ("*.psd"), one with '/' against the whole path in the pack
+// ("shaders/test_*"; '*' crosses '/').
 struct PackOptions_t {
     std::optional<ECompression> codec = ECompression::kZstd;  // nullopt: every entry plain
     int level = kCompressionDefaultLevel;
+    std::vector<std::string> include;  // empty: every file
+    std::vector<std::string> exclude;  // wins over include
+};
+
+// One file in a pack.
+struct PackFile_t {
+    std::string path;
+    uint64_t size = 0;                  // original
+    uint64_t storedSize = 0;            // in the pack
+    std::optional<ECompression> codec;  // nullopt: plain
 };
 
 enum class EFileChange : uint8_t { kAdded, kModified, kRemoved };
@@ -125,11 +143,16 @@ public:
     // pack with compressed entries does not mount, reading a compressed entry fails and buildPack stores every entry
     // plain.
     virtual void setCompression(ICompression* compression) = 0;
-    // Writes every file below folder (real paths, not mounted ones) into one pack file, for shipping. Slow: call it
-    // from a tool or a job. The pack is written next to its target and renamed over it. Fails on an unreadable file, a
-    // file name that is not a safe path, or a pack inside folder.
-    virtual std::expected<void, std::string> buildPack(const std::filesystem::path& folder, const std::filesystem::path& pack,
+    // Writes the files below the sources into one pack file, for shipping; of two sources with the same path the later
+    // one wins. The same input gives the same bytes. Slow: call it from a tool or a job (tools/pack does). The pack is
+    // written next to its target and renamed over it. Fails on an unreadable file, a file name that is not a safe path,
+    // a pack inside a source folder, or when no file is left to pack.
+    virtual std::expected<void, std::string> buildPack(std::span<const PackSource_t> sources, const std::filesystem::path& pack,
                                                        const PackOptions_t& options = {}) = 0;
+    // The index of a pack file (it need not be mounted), sorted by path. An error: what mount() would refuse it for.
+    [[nodiscard]] virtual std::expected<std::vector<PackFile_t>, std::string> packContents(const std::filesystem::path& pack) const = 0;
+    // Reads every entry of a pack file and compares its checksum. Slow, like buildPack.
+    [[nodiscard]] virtual std::expected<void, std::string> verifyPack(const std::filesystem::path& pack) const = 0;
 
     // --- watching (main thread) ---
     // A file, or a folder with everything below it. 0: refused path. Pack contents never change at run time: a watched

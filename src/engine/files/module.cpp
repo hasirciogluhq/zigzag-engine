@@ -230,32 +230,43 @@ ReadResult_t readEntry(const Pack_t& pack, const PackEntry_t& entry, std::string
     return bytes;
 }
 
-// The files below folder as safe relative paths, sorted.
-std::expected<std::vector<std::string>, std::string> packablesIn(const fs::path& folder) {
-    std::vector<std::string> paths;
+using Packables_t = std::map<std::string, fs::path>;  // path in the pack -> real file; the map's order is the pack's
+
+bool matchesAny(const std::vector<std::string>& patterns, std::string_view path) {
+    const std::string_view name = path.substr(path.rfind('/') + 1);  // npos + 1 = 0: the whole path
+    return std::ranges::any_of(patterns, [&](const std::string& pattern) {
+        return files::matches(pattern, pattern.contains('/') ? path : name);
+    });
+}
+
+// Adds the files below one source that the patterns let through; a path that is already there is replaced.
+std::expected<void, std::string> addPackables(Packables_t& found, const PackSource_t& source, const PackOptions_t& options) {
+    const std::string prefix = source.mountPoint.empty() ? std::string{} : source.mountPoint + "/";
     std::error_code error;
-    for (auto it = fs::recursive_directory_iterator(folder, error); !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+    for (auto it = fs::recursive_directory_iterator(source.folder, error); !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         std::error_code entryError;
         if (!it->is_regular_file(entryError)) {
             continue;
         }
-        std::string relative = it->path().lexically_relative(folder).generic_string();
+        const std::string relative = prefix + it->path().lexically_relative(source.folder).generic_string();
+        if ((!options.include.empty() && !matchesAny(options.include, relative)) || matchesAny(options.exclude, relative)) {
+            continue;
+        }
         if (!files::isSafePath(relative) || relative.size() > 0xFFFF) {
             return std::unexpected("not a safe path: " + relative);
         }
-        paths.push_back(std::move(relative));
+        found[relative] = it->path();
     }
     if (error) {
-        return std::unexpected("cannot walk " + folder.generic_string() + ": " + error.message());
+        return std::unexpected("cannot walk " + source.folder.generic_string() + ": " + error.message());
     }
-    std::ranges::sort(paths);
-    return paths;
+    return {};
 }
 
 // Writes one file of the pack: compressed when that shrinks it. Adds its index record.
-std::expected<void, std::string> writeEntry(std::ofstream& out, uint64_t& offset, std::vector<uint8_t>& index, const fs::path& folder,
-                                            const std::string& relative, const ICompression* compression, const PackOptions_t& options) {
-    ReadResult_t original = files::readFile(folder / fs::path{relative});
+std::expected<void, std::string> writeEntry(std::ofstream& out, uint64_t& offset, std::vector<uint8_t>& index, const std::string& relative,
+                                            const fs::path& file, const ICompression* compression, const PackOptions_t& options) {
+    ReadResult_t original = files::readFile(file);
     if (!original) {
         return std::unexpected(original.error());
     }
@@ -286,8 +297,8 @@ std::expected<void, std::string> writeEntry(std::ofstream& out, uint64_t& offset
 }
 
 // The whole pack into temp: header, entries, index, footer.
-std::expected<void, std::string> writePack(const fs::path& folder, const std::vector<std::string>& paths, const fs::path& temp,
-                                           const ICompression* compression, const PackOptions_t& options) {
+std::expected<void, std::string> writePack(const Packables_t& packables, const fs::path& temp, const ICompression* compression,
+                                           const PackOptions_t& options) {
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
     std::vector<uint8_t> header;
     putMagic(header);
@@ -295,10 +306,13 @@ std::expected<void, std::string> writePack(const fs::path& folder, const std::ve
 
     uint64_t offset = kPackHeaderSize;
     std::vector<uint8_t> index;
-    putNumber(index, paths.size(), 4);
-    for (const std::string& relative : paths) {
-        if (auto written = writeEntry(out, offset, index, folder, relative, compression, options); !written) {
+    putNumber(index, packables.size(), 4);
+    for (const auto& [relative, file] : packables) {
+        if (auto written = writeEntry(out, offset, index, relative, file, compression, options); !written) {
             return written;
+        }
+        if (!out) {
+            return std::unexpected("cannot write: " + temp.generic_string());
         }
     }
     std::vector<uint8_t> footer;
@@ -710,25 +724,36 @@ public:
 
     void setCompression(ICompression* compression) override { m_compression.store(compression); }
 
-    std::expected<void, std::string> buildPack(const fs::path& folder, const fs::path& pack, const PackOptions_t& options) override {
+    std::expected<void, std::string> buildPack(std::span<const PackSource_t> sources, const fs::path& pack, const PackOptions_t& options) override {
         std::error_code error;
-        const fs::path source = fs::weakly_canonical(folder, error);
-        if (error || !fs::is_directory(source, error)) {
-            return std::unexpected("not a folder: " + folder.generic_string());
-        }
         const fs::path target = fs::weakly_canonical(pack, error);
-        const fs::path inside = target.lexically_relative(source);
-        if (error || (!inside.empty() && *inside.begin() != "..")) {
-            return std::unexpected("the pack cannot be written inside the folder it packs: " + pack.generic_string());
+        if (error) {
+            return std::unexpected("bad pack path: " + pack.generic_string());
         }
-        const auto paths = packablesIn(source);
-        if (!paths) {
-            return std::unexpected(paths.error());
+        Packables_t packables;
+        for (const PackSource_t& item : sources) {
+            const PackSource_t source{.folder = fs::weakly_canonical(item.folder, error), .mountPoint = item.mountPoint};
+            if (error || !fs::is_directory(source.folder, error)) {
+                return std::unexpected("not a folder: " + item.folder.generic_string());
+            }
+            if (!source.mountPoint.empty() && !files::isSafePath(source.mountPoint)) {
+                return std::unexpected("bad mount point: " + source.mountPoint);
+            }
+            const fs::path inside = target.lexically_relative(source.folder);
+            if (!inside.empty() && *inside.begin() != "..") {
+                return std::unexpected("the pack cannot be written inside the folder it packs: " + pack.generic_string());
+            }
+            if (auto added = addPackables(packables, source, options); !added) {
+                return added;
+            }
+        }
+        if (packables.empty()) {
+            return std::unexpected(std::string{"no file to pack"});
         }
         fs::path temp = target;
         temp += ".tmp";
         fs::create_directories(target.parent_path(), error);
-        if (auto written = writePack(source, *paths, temp, m_compression.load(), options); !written) {
+        if (auto written = writePack(packables, temp, m_compression.load(), options); !written) {
             std::error_code ignored;
             fs::remove(temp, ignored);
             return written;
@@ -739,7 +764,36 @@ public:
             fs::remove(temp, ignored);
             return std::unexpected("cannot replace " + target.generic_string() + ": " + error.message());
         }
-        ZIGZAG_LOG_INFO("files", "built pack {} ({} files)", target.generic_string(), paths->size());
+        ZIGZAG_LOG_INFO("files", "built pack {} ({} files)", target.generic_string(), packables.size());
+        return {};
+    }
+
+    [[nodiscard]] std::expected<std::vector<PackFile_t>, std::string> packContents(const fs::path& pack) const override {
+        const auto opened = openChecked(pack);
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        std::vector<PackFile_t> contents;
+        for (const auto& [path, entry] : (*opened)->entries) {
+            PackFile_t file{.path = path, .size = entry.originalSize, .storedSize = entry.storedSize};
+            if (entry.codec != kCodecPlain) {
+                file.codec = static_cast<ECompression>(entry.codec - 1);
+            }
+            contents.push_back(std::move(file));
+        }
+        return contents;
+    }
+
+    [[nodiscard]] std::expected<void, std::string> verifyPack(const fs::path& pack) const override {
+        const auto opened = openChecked(pack);
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        for (const auto& [path, entry] : (*opened)->entries) {
+            if (const ReadResult_t bytes = readEntry(**opened, entry, path, m_compression.load()); !bytes) {
+                return std::unexpected(bytes.error());
+            }
+        }
         return {};
     }
 
@@ -796,6 +850,22 @@ public:
     }
 
 private:
+    // A pack that is not mounted: its magic bytes, footer and index are checked like mount() does.
+    [[nodiscard]] std::expected<std::shared_ptr<const Pack_t>, std::string> openChecked(const fs::path& path) const {
+        std::error_code error;
+        if (!fs::is_regular_file(path, error)) {
+            return std::unexpected(path.generic_string() + ": no such file");
+        }
+        if (!isPackFile(path)) {
+            return std::unexpected(path.generic_string() + ": not a pack file");
+        }
+        auto pack = openPack(path, m_compression.load() != nullptr);
+        if (!pack) {
+            return std::unexpected(path.generic_string() + ": " + pack.error());
+        }
+        return pack;
+    }
+
     // A copy of the mounts: lookups run without holding the lock (a pack's index stays alive through its pointer).
     [[nodiscard]] std::vector<Source_t> sources() const {
         const threading::CSharedLock lock{m_lock};
