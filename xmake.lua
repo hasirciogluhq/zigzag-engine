@@ -47,6 +47,8 @@ end
 local package_configs = {
     -- One SDL per process: platform, graphics and debugui must share it, so it is never linked statically.
     libsdl3 = {shared = true},
+    -- Its static library is built for executables (-fPIE) there: it cannot go into crypto and secrets.
+    libsodium = is_plat("linux") and {shared = true} or nil,
     imgui = {sdl3 = true},
     harfbuzz = {freetype = true},
 }
