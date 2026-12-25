@@ -18,7 +18,8 @@ jobs:
       matrix:
         include:
           - { name: linux, os: ubuntu-24.04, flags: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 }
-          - { name: windows, os: windows-2022 }    runs-on: ${{ matrix.os }}
+          - { name: windows, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
