@@ -142,6 +142,12 @@ rule("game")
             rundir = path.join(config.builddir(), "dist", format("%s-%s-%s", target:name(), target:plat(), target:arch()))
             program = path.join(rundir, target:filename())
         end
-        os.execv(path.absolute(program), table.wrap(option.get("arguments")), {curdir = rundir})
+        program = path.absolute(program)
+        local arguments = table.wrap(option.get("arguments"))
+        if is_host("macosx") then
+            arguments = table.join("-u", "DYLD_LIBRARY_PATH", program, arguments)
+            program = "/usr/bin/env"
+        end
+        os.execv(program, arguments, {curdir = rundir})
     end)
 rule_end()
