@@ -1,5 +1,5 @@
 set_project("zigzag")
-set_version("0.1.0") -- x-release-please-version
+set_version("1.0.0-rc.1") -- x-release-please-version
 set_languages("c++26")
 
 add_rules("mode.debug", "mode.release")
