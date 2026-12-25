@@ -59,6 +59,7 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 | `platform_test.cpp` | `System`, `Desktop`, `PlatformWindow` | System information, displays, clipboard, a real window, and input |
 | `window_test.cpp` | renderer suites | The 3D renderer on the real modules (graphics, shaders, materials, lighting, postfx, visibility, text): views, render-to-texture, instancing, culling, LOD meshes, lit and shadowed pixels, transparency, skinning, world-space text, post stacks, debug lines |
 | `graphics_test.cpp` | `Graphics` | The GPU device: textures, buffers, pipelines, passes, scissor, blending, read-back, stale handles |
+| `compute_test.cpp` | `Compute` | Compute passes, 3D textures, storage writes: exact values read back, every misuse and its error |
 | `shaders_test.cpp` | `Shaders` | HLSL → SPIR-V / MSL, reflection, errors with file and line, includes, variants, the cache, hot reload |
 | `materials_test.cpp` | `Materials` | Templates, instances, parameters, material files, fallback and error materials, hot reload |
 | `lighting_test.cpp` | `Lighting` | Light selection and priority, clusters, cascades, the shadow atlas, a lit and a shadowed pixel |

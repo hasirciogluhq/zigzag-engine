@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -80,6 +81,13 @@ public:
     void popDebugGroup() override {}
     std::vector<std::byte> readTexture(const GpuTextureRegion_t&) override { return {}; }
     std::vector<std::byte> readBuffer(GpuBufferHandle_t, uint32_t, uint32_t) override { return {}; }
+    bool supportsStorageWrite(EGpuFormat) const override { return false; }
+    GpuComputePipelineHandle_t createComputePipeline(const GpuComputePipelineDesc_t&) override { return {}; }
+    void destroy(GpuComputePipelineHandle_t) override {}
+    void beginComputePass(const GpuComputePassDesc_t&) override {}
+    void endComputePass() override {}
+    void bindComputePipeline(GpuComputePipelineHandle_t) override {}
+    void dispatch(uint32_t, uint32_t, uint32_t) override {}
 
 private:
     GpuStats_t m_stats;
@@ -148,6 +156,23 @@ TEST_F(GpuShader, PassesBytecodeAndReflectionOn) {
     EXPECT_EQ(graphics.desc.uniformBufferCount, 3u) << "highest slot + 1";
     EXPECT_EQ(graphics.desc.samplerCount, 4u) << "highest slot + 1";
     EXPECT_EQ(graphics.desc.storageBufferCount, 2u);
+}
+
+TEST_F(GpuShader, SplitsWhatAComputeShaderReadsAndWrites) {
+    shaders.info_ = ShaderReflection_t{.kind = EShaderKind::kCompute,
+                                       .textures = {{.name = "source", .slot = 0}},
+                                       .storageTextures = {{.name = "image", .set = 1, .slot = 0, .readOnly = false}},
+                                       .storageBuffers = {{.name = "table", .slot = 1},
+                                                          {.name = "counts", .set = 1, .slot = 1, .readOnly = false},
+                                                          {.name = "sums", .set = 1, .slot = 2, .readOnly = false}},
+                                       .threadCount = {8, 4, 1}};
+    EXPECT_TRUE(makeGpuShader(graphics, shaders, kShader, EShaderStage::kCompute, "test shader", error).valid());
+    EXPECT_EQ(graphics.desc.stage, EShaderStage::kCompute);
+    EXPECT_EQ(graphics.desc.samplerCount, 1u);
+    EXPECT_EQ(graphics.desc.storageBufferCount, 1u) << "the read-only one";
+    EXPECT_EQ(graphics.desc.writeTextureCount, 1u);
+    EXPECT_EQ(graphics.desc.writeBufferCount, 2u);
+    EXPECT_EQ(graphics.desc.threadCount, (std::array<uint32_t, 3>{8, 4, 1}));
 }
 
 TEST_F(GpuShader, FailsWithoutBytecodeForTheDevice) {

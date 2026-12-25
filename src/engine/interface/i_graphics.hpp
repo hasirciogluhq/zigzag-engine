@@ -24,7 +24,7 @@ namespace zigzag {
 // (render, postfx, draw2d ...): every pass a module begins it also ends. State set inside a render pass (pipeline,
 // uniforms, textures) stays until the pass ends; binding another pipeline keeps uniforms and textures.
 // Copies and uploads (updateBuffer, uploadTexture, copyTexture, blitTexture, generateMips) are recorded outside a
-// render pass and run in recording order with the passes.
+// render or compute pass and run in recording order with the passes.
 // Invalid or destroyed handles are ignored (the call does nothing; a misuse records lastError()).
 // ---------------------------------------------------------------------------
 class IGraphics {
@@ -44,7 +44,7 @@ public:
     virtual void resize(uint32_t width, uint32_t height) = 0;
 
     // --- resources. Initial data may be empty. On error an invalid handle and lastError() ---
-    // createTexture: initialPixels is mip 0 of every layer, layer after layer.
+    // createTexture: initialPixels is mip 0 of every layer (slice of a 3D texture), one after another.
     [[nodiscard]] virtual GpuBufferHandle_t createBuffer(const GpuBufferDesc_t& desc, std::span<const std::byte> initialData) = 0;
     [[nodiscard]] virtual GpuTextureHandle_t createTexture(const GpuTextureDesc_t& desc, std::span<const std::byte> initialPixels) = 0;
     [[nodiscard]] virtual GpuSamplerHandle_t createSampler(const GpuSamplerDesc_t& desc) = 0;
@@ -109,6 +109,21 @@ public:
     // Empty on error.
     [[nodiscard]] virtual std::vector<std::byte> readTexture(const GpuTextureRegion_t& region) = 0;
     [[nodiscard]] virtual std::vector<std::byte> readBuffer(GpuBufferHandle_t buffer, uint32_t offsetBytes, uint32_t sizeBytes) = 0;
+
+    // --- compute (GpuCaps_t::compute). A pass names what it writes; the shader reads through bindTexture,
+    // bindStorageBuffer and setUniforms with the stage kCompute. Those bindings last until the pass ends, uniforms
+    // stay. Never inside a render pass. ---
+    // Whether compute shaders can write textures of this format, 2D and 3D. Promised by every device with compute:
+    // kRgba8Unorm, kRgba16Float, kR32Float, kRgba32Float.
+    [[nodiscard]] virtual bool supportsStorageWrite(EGpuFormat format) const = 0;
+    [[nodiscard]] virtual GpuComputePipelineHandle_t createComputePipeline(const GpuComputePipelineDesc_t& desc) = 0;
+    virtual void destroy(GpuComputePipelineHandle_t handle) = 0;
+    virtual void beginComputePass(const GpuComputePassDesc_t& pass) = 0;
+    virtual void endComputePass() = 0;
+    virtual void bindComputePipeline(GpuComputePipelineHandle_t pipeline) = 0;
+    // Thread groups, not threads: a [numthreads(8, 8, 1)] shader covers w x h pixels with (w + 7) / 8, (h + 7) / 8, 1.
+    // Something the shader declares is not bound, or the pass also writes it: lastError() and nothing runs.
+    virtual void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) = 0;
 
     [[nodiscard]] std::vector<std::byte> readTexture(GpuTextureHandle_t texture) { return readTexture(GpuTextureRegion_t{.texture = texture}); }
 };

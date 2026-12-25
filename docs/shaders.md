@@ -31,10 +31,15 @@ The plan named SDL_shadercross (DXC + SPIRV-Cross). It is not in the xmake repos
 | vertex | uniform blocks | `b<n>`, `space1` | 1 | `buffer(n)` |
 | fragment | textures + their samplers | `t<n>` + `s<n>`, `space2` | 2 | `texture(n)` + `sampler(n)` |
 | fragment | uniform blocks | `b<n>`, `space3` | 3 | `buffer(n)` |
-| compute | read-only / read-write / uniforms | `space0` / `space1` / `space2` | 0 / 1 / 2 | |
+| compute | textures + their samplers, then read-only `StructuredBuffer`s | `t<n>` + `s<n>`, `space0` | 0 | `texture(n)` + `sampler(n)`; `buffer(uniform blocks + i)` |
+| compute | written textures (`RWTexture2D`, `RWTexture3D`), then written buffers (`RWStructuredBuffer`) | `u<n>`, `space1` | 1 | `texture(textures + n)`; `buffer(uniform blocks + read-only buffers + i)` |
+| compute | uniform blocks | `b<n>`, `space2` | 2 | `buffer(n)` |
 
 - `b<n>` is the SDL uniform slot: `SDL_PushGPUVertexUniformData(cmd, n, ...)` / `SDL_PushGPUFragmentUniformData(cmd, n, ...)`.
 - `t<n>` and `s<n>` with the same `n` become **one combined image sampler** (glslang's "upgrade texture, remove sampler" mode): SDL texture-sampler binding `n`. The `SamplerState` declarations vanish from the bytecode, so read each texture only with the sampler of its own number.
+- Compute registers count from 0 in each space, in the order of the table and without a gap. Anything else is a compile error that names the resource and the register it needs: Metal has one row of slots for what is read and written, so a wrong number would bind the wrong thing on one backend only.
+- A written texture needs no format in the shader. The SPIR-V leaves it open, so one shader writes RGBA8 and RGBA16F (on Vulkan this uses the optional feature `shaderStorageImageWriteWithoutFormat`, which SDL turns on where the device has it).
+- `GetDimensions()` of a structured buffer is an error in a compute shader for Metal: pass the count in a uniform block.
 - Vertex inputs: `[[vk::location(n)]]` = `SDL_GPUVertexAttribute::location`. MSL gets `[[attribute(n)]]` and `[[stage_in]]`.
 - Matrices are `column_major` (HLSL's default): glm matrices are uploaded as they are and `mul(M, v)` is `M * v`.
 - Entry points are named after their stage: `vertex_*`, `fragment_*`, `compute_*`. The MSL keeps the name unless Metal reserves it; always pass `ShaderBytecode_t::entry` to SDL, not the HLSL name.
@@ -65,6 +70,7 @@ if (shaders->state(id).state == EShaderState::kReady) {
 `src/engine/interface/gpu_shader.hpp` (header only) turns a ready shader into a GPU shader; every drawing module uses it:
 
 - `shaderTargetOf(format)`: the `EShaderTarget` of a device's `GpuCaps_t::shaderFormat` (for `ShadersDesc_t::targets`).
+- `gpuShaderDescOf(code, reflection, format, stage, name)`: what `IGraphics::createShader` takes, filled from the reflection; `makeGpuShader` uses it.
 - `makeGpuShader(graphics, shaders, id, stage, name, error)`: bytecode + reflection → `IGraphics::createShader`. An invalid handle means it failed and `error` says why (no bytecode for the device, or the device's error); the caller adds its own prefix and owns the handle.
 
 Sources are read through `files.dll`: `shaders/<name>.hlsl`; an `#include "x"` is looked up next to the including file, then under `shaders/`.
@@ -111,4 +117,4 @@ Things to know when writing one:
 
 `src/tests/unit/gpu_shader_test.cpp`: `shaderTargetOf` for every format; `makeGpuShader` with fakes (what the device is given, missing bytecode, a device error).
 
-`src/tests/e2e/shaders_test.cpp` (no display): each stage compiles for SPIR-V and MSL; an error reports file and line, also inside an include; defines change the bytecode; the include callback resolves nested includes; reflection matches the source (blocks, members, offsets, slots, inputs); every entry of the fixture `test_shaders_mesh.hlsl` (+ `test_shaders_common.hlsli`, with a `SKINNED` variant) compiles for MSL and SPIR-V; many compiles at once from jobs; the library loads a shader for every target; a missing or broken source fails cleanly; the second load is a cache hit (no compile job); variant keys differ; hot reload swaps, a failed recompile keeps the old shader and reports the error; a changed include reloads its users; without a compiler a cached shader loads and an uncached one fails.
+`src/tests/e2e/shaders_test.cpp` (no display): each stage compiles for SPIR-V and MSL; an error reports file and line, also inside an include; defines change the bytecode; what a compute shader writes gets the Metal slots after what it reads, and a compute register in the wrong place is an error; the include callback resolves nested includes; reflection matches the source (blocks, members, offsets, slots, inputs); every entry of the fixture `test_shaders_mesh.hlsl` (+ `test_shaders_common.hlsli`, with a `SKINNED` variant) compiles for MSL and SPIR-V; many compiles at once from jobs; the library loads a shader for every target; a missing or broken source fails cleanly; the second load is a cache hit (no compile job); variant keys differ; hot reload swaps, a failed recompile keeps the old shader and reports the error; a changed include reloads its users; without a compiler a cached shader loads and an uncached one fails.

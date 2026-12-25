@@ -33,11 +33,13 @@ struct GpuTextureTag_t;
 struct GpuSamplerTag_t;
 struct GpuShaderTag_t;
 struct GpuPipelineTag_t;
+struct GpuComputePipelineTag_t;
 using GpuBufferHandle_t = GpuHandle_t<GpuBufferTag_t>;
 using GpuTextureHandle_t = GpuHandle_t<GpuTextureTag_t>;
 using GpuSamplerHandle_t = GpuHandle_t<GpuSamplerTag_t>;
 using GpuShaderHandle_t = GpuHandle_t<GpuShaderTag_t>;
 using GpuPipelineHandle_t = GpuHandle_t<GpuPipelineTag_t>;
+using GpuComputePipelineHandle_t = GpuHandle_t<GpuComputePipelineTag_t>;
 
 inline constexpr uint32_t kGpuMaxColorTargets = 4;
 inline constexpr uint32_t kGpuMaxVertexBuffers = 4;
@@ -46,6 +48,8 @@ inline constexpr uint32_t kGpuMaxUniformSlots = 4;      // per stage
 inline constexpr uint32_t kGpuMaxTextureSlots = 16;     // per stage (texture + sampler pairs)
 inline constexpr uint32_t kGpuMaxStorageSlots = 8;      // per stage (read-only storage buffers)
 inline constexpr uint32_t kGpuMaxUniformBytes = 16384;  // per slot and draw
+inline constexpr uint32_t kGpuMaxWriteTextures = 4;     // per compute pass
+inline constexpr uint32_t kGpuMaxWriteBuffers = 4;      // per compute pass
 
 // ---------------------------------------------------------------------------
 // Backend
@@ -82,6 +86,7 @@ enum class EGpuFormat : uint8_t {
     kRgba32Float,
     kD16Unorm,
     kD32Float,
+    kRg16Float,
 };
 
 [[nodiscard]] constexpr bool isDepthFormat(EGpuFormat format) {
@@ -136,7 +141,8 @@ enum class EGpuIndexType : uint8_t { kUint16, kUint32 };
 enum class EGpuBufferUsage : uint8_t {
     kVertex = 1,
     kIndex = 2,
-    kStorage = 4,  // read-only storage buffer in vertex / fragment shaders (bindStorageBuffer)
+    kStorage = 4,  // read-only storage buffer in any shader stage (bindStorageBuffer)
+    kStorageWrite = 8,  // written by compute shaders (GpuComputePassDesc_t::buffers)
 };
 
 // Uniform data has no buffer: it is pushed per draw with IGraphics::setUniformBytes.
@@ -152,6 +158,7 @@ enum class EGpuTextureUsage : uint8_t {
     kSampled = 1,
     kColorTarget = 2,
     kDepthTarget = 4,
+    kStorageWrite = 8,  // written by compute shaders (GpuComputePassDesc_t::textures); ask supportsStorageWrite(format)
 };
 
 [[nodiscard]] constexpr EGpuTextureUsage operator|(EGpuTextureUsage a, EGpuTextureUsage b) {
@@ -165,7 +172,9 @@ enum class EGpuTextureUsage : uint8_t {
 // ---------------------------------------------------------------------------
 // States
 // ---------------------------------------------------------------------------
-enum class EShaderStage : uint8_t { kVertex, kFragment };
+enum class EShaderStage : uint8_t { kVertex, kFragment, kCompute };
+// kAuto: a 2D texture, or a 2D array when layers > 1. k3d: a volume, GpuTextureDesc_t::depth slices deep.
+enum class EGpuTextureType : uint8_t { kAuto, k3d };
 enum class EGpuFilter : uint8_t { kNearest, kLinear };
 enum class EGpuAddressMode : uint8_t { kRepeat, kClamp, kMirror };
 enum class EGpuTopology : uint8_t { kTriangleList, kTriangleStrip, kLineList, kLineStrip, kPointList };
@@ -212,6 +221,8 @@ struct GpuCaps_t {
     bool depthZeroToOne = true;
     bool storageBuffers = true;
     bool textureArrays = true;
+    bool compute = false;           // compute passes, storage writes; false: createShader(kCompute) and the rest fail
+    uint32_t maxTexture3dSize = 0;  // width, height and depth of a k3d texture; 0: no 3D textures
 };
 
 // drawCalls .. uploadedBytes: counted since the last beginFrame (reset there). The rest: objects alive now.
@@ -226,6 +237,9 @@ struct GpuStats_t {
     uint32_t shaders = 0;
     uint32_t pipelines = 0;
     uint32_t pendingDestroys = 0;  // destroyed, waiting for the commands that may use them to be submitted
+    uint32_t computePasses = 0;    // since the last beginFrame, like drawCalls
+    uint32_t dispatches = 0;       // since the last beginFrame, like drawCalls
+    uint32_t computePipelines = 0;  // alive now
 };
 
 // ---------------------------------------------------------------------------
@@ -246,6 +260,9 @@ struct GpuTextureDesc_t {
     EGpuTextureUsage usage = EGpuTextureUsage::kSampled;
     bool generateMips = false;  // after the initial pixels are uploaded, mips 1.. are generated from mip 0
     const char* debugName = "";
+    // k3d: one mip, one layer, colour formats, usage kSampled and kStorageWrite. The initial pixels hold every slice.
+    EGpuTextureType type = EGpuTextureType::kAuto;
+    uint32_t depth = 1;  // k3d only: the number of slices
 };
 
 // What a texture handle is (all zero for an invalid or destroyed handle).
@@ -255,6 +272,8 @@ struct GpuTextureInfo_t {
     uint32_t layers = 0;
     uint32_t mipLevels = 0;
     EGpuFormat format = EGpuFormat::kUndefined;
+    EGpuTextureType type = EGpuTextureType::kAuto;
+    uint32_t depth = 0;  // slices of a k3d texture, 1 for every other texture
 };
 
 struct GpuSamplerDesc_t {
@@ -271,6 +290,7 @@ struct GpuSamplerDesc_t {
 };
 
 // The counts are the resources the shader declares (from the shader's reflection). Slots are numbered 0.. per kind.
+// gpuShaderDescOf() in gpu_shader.hpp fills them.
 struct GpuShaderDesc_t {
     EShaderStage stage = EShaderStage::kVertex;
     EGpuShaderFormat format = EGpuShaderFormat::kSpirv;
@@ -278,8 +298,12 @@ struct GpuShaderDesc_t {
     const char* entryPoint = "main";
     uint32_t uniformBufferCount = 0;
     uint32_t samplerCount = 0;
-    uint32_t storageBufferCount = 0;
+    uint32_t storageBufferCount = 0;  // read-only ones
     const char* debugName = "";
+    // Compute shaders only.
+    uint32_t writeTextureCount = 0;
+    uint32_t writeBufferCount = 0;
+    std::array<uint32_t, 3> threadCount{};  // [numthreads(x, y, z)]
 };
 
 struct GpuVertexBufferLayout_t {
@@ -332,6 +356,12 @@ struct GpuPipelineDesc_t {
     const char* debugName = "";
 };
 
+// The shader may be destroyed afterwards.
+struct GpuComputePipelineDesc_t {
+    GpuShaderHandle_t shader;  // stage kCompute
+    const char* debugName = "";
+};
+
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -358,6 +388,17 @@ struct GpuRenderPassDesc_t {
     const char* debugName = "";  // non-empty: the pass is wrapped in a debug group of that name
 };
 
+// Everything the pass writes, in the order of the registers: the textures are u0.. of space1, the buffers follow them.
+// A texture is written at mip 0, layer 0 (every slice of a k3d texture). What a pass writes can be read only after it:
+// two dispatches where the second needs the result of the first are two passes.
+struct GpuComputePassDesc_t {
+    std::array<GpuTextureHandle_t, kGpuMaxWriteTextures> textures{};  // EGpuTextureUsage::kStorageWrite
+    std::array<GpuBufferHandle_t, kGpuMaxWriteBuffers> buffers{};     // EGpuBufferUsage::kStorageWrite
+    uint32_t textureCount = 0;
+    uint32_t bufferCount = 0;
+    const char* debugName = "";  // non-empty: the pass is wrapped in a debug group of that name
+};
+
 struct GpuViewport_t {
     float x = 0.0f;
     float y = 0.0f;
@@ -374,7 +415,7 @@ struct GpuScissor_t {
     uint32_t height = 0;
 };
 
-// A rectangle of one mip level of one layer. width == 0 or height == 0: the whole mip level (x, y ignored).
+// A rectangle of one mip level of one layer (of one slice for a k3d texture). width == 0 or height == 0: the whole mip level (x, y ignored).
 struct GpuTextureRegion_t {
     GpuTextureHandle_t texture;
     uint32_t mip = 0;

@@ -28,7 +28,12 @@ namespace zigzag {
 //   - Vertex inputs: semantic TEXCOORD<n> (or any semantic) in declaration order is location n; give them
 //     [[vk::location(n)]] to be explicit. SDL_GPUVertexAttribute::location = n.
 //   - Matrices are column_major (HLSL's default), so glm matrices are uploaded as they are and mul(M, v) is M * v.
-//   - Compute: read-only resources in space0, read-write in space1, uniform blocks in space2.
+//   - Compute, each space numbered from 0 without a gap (the compiler rejects anything else):
+//       space0  t<n> / s<n>  textures (+ their samplers), then read-only storage buffers
+//       space1  u<n>         written textures (RWTexture2D, RWTexture3D), then written buffers (RWStructuredBuffer)
+//       space2  b<n>         uniform blocks
+//     In MSL the written resources come after the read-only ones: texture(samplerCount() + n), buffer(uniform blocks
+//     + read-only buffers + n). A written texture needs no format attribute; do not read from it in the same shader.
 
 enum class EShaderKind : uint8_t { kVertex, kFragment, kCompute };
 
@@ -109,6 +114,17 @@ struct ShaderReflection_t {
     // Storage resources follow the textures in the same set (SDL's order); their slot is the register number.
     [[nodiscard]] uint32_t storageTextureCount() const { return static_cast<uint32_t>(storageTextures.size()); }
     [[nodiscard]] uint32_t storageBufferCount() const { return static_cast<uint32_t>(storageBuffers.size()); }
+    // Of those, the ones a compute shader writes.
+    [[nodiscard]] uint32_t writeTextureCount() const { return countWritten(storageTextures); }
+    [[nodiscard]] uint32_t writeBufferCount() const { return countWritten(storageBuffers); }
+
+    [[nodiscard]] static uint32_t countWritten(const std::vector<ShaderResource_t>& resources) {
+        uint32_t count = 0;
+        for (const ShaderResource_t& resource : resources) {
+            count += resource.readOnly ? 0 : 1;
+        }
+        return count;
+    }
 };
 
 // --- result ---

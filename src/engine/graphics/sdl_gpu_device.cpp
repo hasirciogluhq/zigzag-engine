@@ -33,6 +33,7 @@ SDL_GPUTextureFormat toSdl(EGpuFormat format) {
         case EGpuFormat::kRgba32Float: return SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
         case EGpuFormat::kD16Unorm: return SDL_GPU_TEXTUREFORMAT_D16_UNORM;
         case EGpuFormat::kD32Float: return SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        case EGpuFormat::kRg16Float: return SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
         case EGpuFormat::kUndefined: break;
     }
     return SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -55,6 +56,7 @@ SDL_GPUTextureUsageFlags toSdl(EGpuTextureUsage usage) {
     if (hasFlag(usage, EGpuTextureUsage::kSampled)) flags |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
     if (hasFlag(usage, EGpuTextureUsage::kColorTarget)) flags |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     if (hasFlag(usage, EGpuTextureUsage::kDepthTarget)) flags |= SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    if (hasFlag(usage, EGpuTextureUsage::kStorageWrite)) flags |= SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
     return flags;
 }
 
@@ -225,6 +227,18 @@ void describeDriver(const char* driver, GpuCaps_t& caps, std::string& name) {
     caps.backendName = name.c_str();
 }
 
+constexpr uint32_t kMaxTexture3dSize = 2048;  // SDL_GPU's limit for every backend
+
+// Where slice or layer `index` is, for SDL calls that name both. A 3D texture has one layer and depth planes.
+struct SlicePlace_t {
+    Uint32 layer = 0;
+    Uint32 z = 0;
+};
+
+SlicePlace_t placeOf(EGpuTextureType type, uint32_t index) {
+    return type == EGpuTextureType::k3d ? SlicePlace_t{.z = index} : SlicePlace_t{.layer = index};
+}
+
 uint32_t mipCount(uint32_t width, uint32_t height) {
     return static_cast<uint32_t>(std::bit_width(std::max(width, height)));
 }
@@ -278,20 +292,21 @@ bool recordBufferUpload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands, S
     return true;
 }
 
-bool recordTextureUpload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands, SDL_GPUTexture* destination, const GpuTextureRegion_t& region,
-                         std::span<const std::byte> pixels) {
+bool recordTextureUpload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands, SDL_GPUTexture* destination, EGpuTextureType type,
+                         const GpuTextureRegion_t& region, std::span<const std::byte> pixels) {
     SDL_GPUTransferBuffer* transfer = makeUploadTransfer(device, pixels);
     if (transfer == nullptr) {
         return false;
     }
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(commands);
     const SDL_GPUTextureTransferInfo source{.transfer_buffer = transfer, .offset = 0, .pixels_per_row = region.width, .rows_per_layer = region.height};
+    const SlicePlace_t place = placeOf(type, region.layer);
     const SDL_GPUTextureRegion target{.texture = destination,
                                       .mip_level = region.mip,
-                                      .layer = region.layer,
+                                      .layer = place.layer,
                                       .x = region.x,
                                       .y = region.y,
-                                      .z = 0,
+                                      .z = place.z,
                                       .w = region.width,
                                       .h = region.height,
                                       .d = 1};
@@ -317,6 +332,21 @@ std::vector<std::byte> finishDownload(SDL_GPUDevice* device, SDL_GPUCommandBuffe
     }
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     return result;
+}
+
+// The rules of 3D textures. nullptr: the description is fine.
+const char* whyNotTexture(const GpuTextureDesc_t& desc, uint32_t maxSize3d) {
+    if (desc.type != EGpuTextureType::k3d) {
+        return desc.depth > 1 ? "depth is for 3D textures only: set type = EGpuTextureType::k3d" : nullptr;
+    }
+    if (maxSize3d == 0) return "this device has no 3D textures (GpuCaps_t::maxTexture3dSize)";
+    if (desc.depth == 0) return "a 3D texture needs a depth of at least 1";
+    if (std::max({desc.width, desc.height, desc.depth}) > maxSize3d) return "larger than GpuCaps_t::maxTexture3dSize";
+    if (desc.layers > 1) return "a 3D texture has no layers: use depth";
+    if (desc.mipLevels != 1) return "a 3D texture has one mip level";
+    if (hasFlag(desc.usage, EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kDepthTarget)) return "a 3D texture cannot be a render target";
+    if (isDepthFormat(desc.format)) return "a 3D texture cannot have a depth format";
+    return nullptr;
 }
 
 SDL_GPUTransferBuffer* makeDownloadTransfer(SDL_GPUDevice* device, size_t size) {
@@ -365,6 +395,9 @@ bool CSdlGpuDevice::initialize(const GraphicsDesc_t& desc) {
     m_caps.depthFormat = supportsFormat(EGpuFormat::kD32Float, EGpuTextureUsage::kDepthTarget | EGpuTextureUsage::kSampled)
                              ? EGpuFormat::kD32Float
                              : EGpuFormat::kD16Unorm;
+    m_caps.compute = supportsStorageWrite(EGpuFormat::kRgba8Unorm);  // SDL promises it for every device it creates
+    const bool has3d = SDL_GPUTextureSupportsFormat(m_device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    m_caps.maxTexture3dSize = has3d ? kMaxTexture3dSize : 0;
 
     if (desc.window != nullptr) {
         m_window = static_cast<SDL_Window*>(desc.window);
@@ -420,17 +453,19 @@ void CSdlGpuDevice::shutdown() {
         return;
     }
     if (m_commands != nullptr) {
-        if (m_pass != nullptr) {
-            SDL_EndGPURenderPass(m_pass);
-            m_pass = nullptr;
-        }
+        endOpenPass();
         SDL_SubmitGPUCommandBuffer(m_commands);
         m_commands = nullptr;
     }
     SDL_WaitForGPUIdle(m_device);
     releasePending();
+    m_computePipelines.drain([this](SdlComputePipeline_t& item) { SDL_ReleaseGPUComputePipeline(m_device, item.pipeline); });
     m_pipelines.drain([this](SdlPipeline_t& item) { SDL_ReleaseGPUGraphicsPipeline(m_device, item.pipeline); });
-    m_shaders.drain([this](SdlShader_t& item) { SDL_ReleaseGPUShader(m_device, item.shader); });
+    m_shaders.drain([this](SdlShader_t& item) {
+        if (item.shader != nullptr) {
+            SDL_ReleaseGPUShader(m_device, item.shader);
+        }
+    });
     m_samplers.drain([this](SdlSampler_t& item) { SDL_ReleaseGPUSampler(m_device, item.sampler); });
     m_textures.drain([this](SdlTexture_t& item) {
         if (!item.external) {
@@ -473,6 +508,7 @@ const GpuStats_t& CSdlGpuDevice::stats() const {
     m_stats.samplers = m_samplers.count();
     m_stats.shaders = m_shaders.count();
     m_stats.pipelines = m_pipelines.count();
+    m_stats.computePipelines = m_computePipelines.count();
     m_stats.pendingDestroys = static_cast<uint32_t>(m_pending.size());
     return m_stats;
 }
@@ -496,6 +532,10 @@ SDL_GPUCommandBuffer* CSdlGpuDevice::copyCommands(const char* what) {
         fail(std::string{what} + ": called inside a render pass");
         return nullptr;
     }
+    if (m_computePass != nullptr) {
+        fail(std::string{what} + ": called inside a compute pass");
+        return nullptr;
+    }
     return commands();
 }
 
@@ -504,9 +544,7 @@ void CSdlGpuDevice::submitCommands() {
         releasePending();
         return;
     }
-    if (m_pass != nullptr) {
-        endRenderPass();
-    }
+    endOpenPass();
     SDL_SubmitGPUCommandBuffer(m_commands);
     m_commands = nullptr;
     releasePending();
@@ -520,6 +558,9 @@ void CSdlGpuDevice::releaseNow(const SdlPendingRelease_t& item) {
         case SdlPendingRelease_t::EKind::kShader: SDL_ReleaseGPUShader(m_device, static_cast<SDL_GPUShader*>(item.object)); break;
         case SdlPendingRelease_t::EKind::kPipeline:
             SDL_ReleaseGPUGraphicsPipeline(m_device, static_cast<SDL_GPUGraphicsPipeline*>(item.object));
+            break;
+        case SdlPendingRelease_t::EKind::kComputePipeline:
+            SDL_ReleaseGPUComputePipeline(m_device, static_cast<SDL_GPUComputePipeline*>(item.object));
             break;
     }
 }
@@ -555,7 +596,8 @@ GpuBufferHandle_t CSdlGpuDevice::createBuffer(const GpuBufferDesc_t& desc, std::
     SDL_GPUBufferCreateInfo info{};
     info.usage = (hasFlag(desc.usage, EGpuBufferUsage::kVertex) ? SDL_GPU_BUFFERUSAGE_VERTEX : 0) |
                  (hasFlag(desc.usage, EGpuBufferUsage::kIndex) ? SDL_GPU_BUFFERUSAGE_INDEX : 0) |
-                 (hasFlag(desc.usage, EGpuBufferUsage::kStorage) ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : 0);
+                 (hasFlag(desc.usage, EGpuBufferUsage::kStorage) ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ : 0) |
+                 (hasFlag(desc.usage, EGpuBufferUsage::kStorageWrite) ? SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE : 0);
     info.size = desc.sizeBytes;
     SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(m_device, &info);
     if (buffer == nullptr) {
@@ -579,22 +621,31 @@ GpuBufferHandle_t CSdlGpuDevice::createBuffer(const GpuBufferDesc_t& desc, std::
         }
         m_stats.uploadedBytes += initialData.size();
     }
-    return m_buffers.create({.buffer = buffer, .size = desc.sizeBytes});
+    return m_buffers.create({.buffer = buffer, .size = desc.sizeBytes, .usage = desc.usage});
 }
 
 GpuTextureHandle_t CSdlGpuDevice::createTexture(const GpuTextureDesc_t& desc, std::span<const std::byte> initialPixels) {
     const uint32_t pixelBytes = bytesPerPixel(desc.format);
-    const uint32_t layers = std::max(desc.layers, 1u);
+    const bool is3d = desc.type == EGpuTextureType::k3d;
+    const uint32_t layers = is3d ? desc.depth : std::max(desc.layers, 1u);  // slices of a 3D texture
     const size_t layerBytes = static_cast<size_t>(desc.width) * desc.height * pixelBytes;
     if (m_device == nullptr || desc.width == 0 || desc.height == 0 || pixelBytes == 0 ||
         (!initialPixels.empty() && initialPixels.size() < layerBytes * layers)) {
         fail(std::string{"createTexture: invalid parameter ("} + desc.debugName + ")");
         return {};
     }
+    if (const char* reason = whyNotTexture(desc, m_caps.maxTexture3dSize); reason != nullptr) {
+        fail(std::string{"createTexture: "} + reason + " (" + desc.debugName + ")");
+        return {};
+    }
+    if (hasFlag(desc.usage, EGpuTextureUsage::kStorageWrite) && !supportsStorageWrite(desc.format)) {
+        fail(std::string{"createTexture: compute shaders cannot write this format here, ask supportsStorageWrite() first ("} + desc.debugName + ")");
+        return {};
+    }
     const uint32_t mips = desc.mipLevels == 0 ? mipCount(desc.width, desc.height) : std::min(desc.mipLevels, mipCount(desc.width, desc.height));
 
     SDL_GPUTextureCreateInfo info{};
-    info.type = layers > 1 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D;
+    info.type = is3d ? SDL_GPU_TEXTURETYPE_3D : (layers > 1 ? SDL_GPU_TEXTURETYPE_2D_ARRAY : SDL_GPU_TEXTURETYPE_2D);
     info.format = toSdl(desc.format);
     info.usage = toSdl(desc.usage);
     if (mips > 1 && !isDepthFormat(desc.format)) {
@@ -618,7 +669,7 @@ GpuTextureHandle_t CSdlGpuDevice::createTexture(const GpuTextureDesc_t& desc, st
         bool ok = upload != nullptr;
         for (uint32_t layer = 0; ok && layer < layers; ++layer) {
             const GpuTextureRegion_t region{.layer = layer, .width = desc.width, .height = desc.height};
-            ok = recordTextureUpload(m_device, upload, texture, region, initialPixels.subspan(layer * layerBytes, layerBytes));
+            ok = recordTextureUpload(m_device, upload, texture, desc.type, region, initialPixels.subspan(layer * layerBytes, layerBytes));
         }
         if (ok && desc.generateMips && mips > 1) {
             SDL_GenerateMipmapsForGPUTexture(upload, texture);
@@ -633,8 +684,14 @@ GpuTextureHandle_t CSdlGpuDevice::createTexture(const GpuTextureDesc_t& desc, st
         }
         m_stats.uploadedBytes += layerBytes * layers;
     }
-    const GpuTextureInfo_t textureInfo{.width = desc.width, .height = desc.height, .layers = layers, .mipLevels = mips, .format = desc.format};
-    return m_textures.create({.texture = texture, .info = textureInfo});
+    const GpuTextureInfo_t textureInfo{.width = desc.width,
+                                       .height = desc.height,
+                                       .layers = is3d ? 1 : layers,
+                                       .mipLevels = mips,
+                                       .format = desc.format,
+                                       .type = desc.type,
+                                       .depth = is3d ? desc.depth : 1};
+    return m_textures.create({.texture = texture, .info = textureInfo, .usage = desc.usage});
 }
 
 GpuSamplerHandle_t CSdlGpuDevice::createSampler(const GpuSamplerDesc_t& desc) {
@@ -673,6 +730,9 @@ GpuShaderHandle_t CSdlGpuDevice::createShader(const GpuShaderDesc_t& desc) {
         fail(std::string{"createShader: the backend does not take this shader format ("} + desc.debugName + ")");
         return {};
     }
+    if (desc.stage == EShaderStage::kCompute) {
+        return createComputeShader(desc);
+    }
     SDL_GPUShaderCreateInfo info{};
     info.code_size = desc.code.size();
     info.code = reinterpret_cast<const Uint8*>(desc.code.data());
@@ -697,6 +757,10 @@ GpuPipelineHandle_t CSdlGpuDevice::createPipeline(const GpuPipelineDesc_t& desc)
     const SdlShader_t* fragment = m_shaders.get(desc.fragmentShader);
     if (m_device == nullptr || vertex == nullptr || fragment == nullptr) {
         fail(std::string{"createPipeline: invalid shader ("} + desc.debugName + ")");
+        return {};
+    }
+    if (vertex->compute != nullptr || fragment->compute != nullptr) {
+        fail(std::string{"createPipeline: a compute shader needs createComputePipeline ("} + desc.debugName + ")");
         return {};
     }
 
@@ -802,6 +866,8 @@ std::optional<GpuFrame_t> CSdlGpuDevice::beginFrame() {
     m_stats.renderPasses = 0;
     m_stats.pipelineBinds = 0;
     m_stats.uploadedBytes = 0;
+    m_stats.computePasses = 0;
+    m_stats.dispatches = 0;
     if (m_window == nullptr) {
         submitCommands();  // off-screen: no swapchain, what was recorded still runs
         return std::nullopt;
@@ -809,9 +875,7 @@ std::optional<GpuFrame_t> CSdlGpuDevice::beginFrame() {
     if (commands() == nullptr) {
         return std::nullopt;
     }
-    if (m_pass != nullptr) {
-        endRenderPass();
-    }
+    endOpenPass();
     Uint32 width = 0;
     Uint32 height = 0;
     SDL_GPUTexture* swapchain = nullptr;
@@ -819,7 +883,7 @@ std::optional<GpuFrame_t> CSdlGpuDevice::beginFrame() {
         submitCommands();  // the window may be minimized; what was recorded still runs
         return std::nullopt;
     }
-    const GpuTextureInfo_t info{.width = width, .height = height, .layers = 1, .mipLevels = 1, .format = m_caps.swapchainFormat};
+    const GpuTextureInfo_t info{.width = width, .height = height, .layers = 1, .mipLevels = 1, .format = m_caps.swapchainFormat, .depth = 1};
     m_swapchainHandle = m_textures.create({.texture = swapchain, .info = info, .external = true});
     m_frameActive = true;
     return GpuFrame_t{.target = m_swapchainHandle, .width = width, .height = height, .format = m_caps.swapchainFormat};
@@ -857,25 +921,35 @@ void CSdlGpuDevice::submit() {
 // render pass
 // ===========================================================================
 
-void CSdlGpuDevice::markAllDirty() {
-    for (auto& stage : m_uniforms) {
-        for (UniformSlot_t& slot : stage) {
-            slot.dirty = slot.size > 0;
-        }
+void CSdlGpuDevice::markStageDirty(size_t stage) {
+    for (UniformSlot_t& slot : m_uniforms[stage]) {
+        slot.dirty = slot.size > 0;
     }
-    for (auto& stage : m_textureSlots) {
-        for (TextureSlot_t& slot : stage) {
-            slot.dirty = slot.texture != nullptr && slot.sampler != nullptr;
-        }
+    for (TextureSlot_t& slot : m_textureSlots[stage]) {
+        slot.dirty = slot.texture != nullptr && slot.sampler != nullptr;
     }
-    for (auto& stage : m_storageSlots) {
-        for (StorageSlot_t& slot : stage) {
-            slot.dirty = slot.buffer != nullptr;
-        }
+    for (StorageSlot_t& slot : m_storageSlots[stage]) {
+        slot.dirty = slot.buffer != nullptr;
     }
 }
 
+// Texture and storage bindings end with the pass (their objects may be released after the next submit); uniforms are
+// copies and stay.
+void CSdlGpuDevice::clearStageBindings(size_t stage) {
+    m_textureSlots[stage] = {};
+    m_storageSlots[stage] = {};
+}
+
+void CSdlGpuDevice::endOpenPass() {
+    endRenderPass();
+    endComputePass();
+}
+
 void CSdlGpuDevice::beginRenderPass(const GpuRenderPassDesc_t& pass) {
+    if (m_computePass != nullptr) {
+        fail("beginRenderPass: a compute pass is open, call endComputePass() first");
+        return;
+    }
     if (commands() == nullptr) {
         return;
     }
@@ -923,7 +997,9 @@ void CSdlGpuDevice::beginRenderPass(const GpuRenderPassDesc_t& pass) {
     m_pass = SDL_BeginGPURenderPass(m_commands, colorCount > 0 ? colors.data() : nullptr, colorCount, hasDepth ? &depth : nullptr);
     m_pipelineBound = false;
     ++m_stats.renderPasses;
-    markAllDirty();
+    for (size_t stage = 0; stage < kDrawStageCount; ++stage) {
+        markStageDirty(stage);
+    }
 }
 
 void CSdlGpuDevice::endRenderPass() {
@@ -933,10 +1009,9 @@ void CSdlGpuDevice::endRenderPass() {
     SDL_EndGPURenderPass(m_pass);
     m_pass = nullptr;
     m_pipelineBound = false;
-    // Texture and storage bindings end with the pass (their objects may be released after the next submit);
-    // uniforms are copies and stay.
-    m_textureSlots = {};
-    m_storageSlots = {};
+    for (size_t stage = 0; stage < kDrawStageCount; ++stage) {
+        clearStageBindings(stage);
+    }
     if (m_passDebugGroup) {
         SDL_PopGPUDebugGroup(m_commands);
         m_passDebugGroup = false;
@@ -952,7 +1027,10 @@ void CSdlGpuDevice::bindPipeline(GpuPipelineHandle_t pipeline) {
     m_uniformCounts = record->uniformCounts;
     m_pipelineBound = true;
     ++m_stats.pipelineBinds;
-    markAllDirty();  // a backend may drop its bindings when the pipeline changes: send the persistent state again
+    // A backend may drop its bindings when the pipeline changes: send the persistent state again.
+    for (size_t stage = 0; stage < kDrawStageCount; ++stage) {
+        markStageDirty(stage);
+    }
 }
 
 void CSdlGpuDevice::bindVertexBuffer(uint32_t slot, GpuBufferHandle_t buffer, uint32_t offsetBytes) {
@@ -1029,7 +1107,7 @@ bool CSdlGpuDevice::prepareDraw() {
     if (m_pass == nullptr || !m_pipelineBound) {
         return false;
     }
-    for (size_t stage = 0; stage < kStageCount; ++stage) {
+    for (size_t stage = 0; stage < kDrawStageCount; ++stage) {
         const bool vertex = stage == static_cast<size_t>(EShaderStage::kVertex);
         const uint32_t uniformCount = std::min(m_uniformCounts[stage], kGpuMaxUniformSlots);
         for (uint32_t slot = 0; slot < uniformCount; ++slot) {
@@ -1087,12 +1165,242 @@ void CSdlGpuDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uin
 }
 
 // ===========================================================================
+// compute
+// ===========================================================================
+
+bool CSdlGpuDevice::supportsStorageWrite(EGpuFormat format) const {
+    if (m_device == nullptr || format == EGpuFormat::kUndefined || isDepthFormat(format) || isSrgbFormat(format)) {
+        return false;
+    }
+    constexpr SDL_GPUTextureUsageFlags kWrite = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+    return SDL_GPUTextureSupportsFormat(m_device, toSdl(format), SDL_GPU_TEXTURETYPE_2D, kWrite) &&
+           SDL_GPUTextureSupportsFormat(m_device, toSdl(format), SDL_GPU_TEXTURETYPE_3D, kWrite);
+}
+
+GpuShaderHandle_t CSdlGpuDevice::createComputeShader(const GpuShaderDesc_t& desc) {
+    const ComputeLayout_t layout{.samplers = desc.samplerCount,
+                                 .storageBuffers = desc.storageBufferCount,
+                                 .uniforms = desc.uniformBufferCount,
+                                 .writeTextures = desc.writeTextureCount,
+                                 .writeBuffers = desc.writeBufferCount,
+                                 .threads = desc.threadCount};
+    if (layout.samplers > kGpuMaxTextureSlots || layout.storageBuffers > kGpuMaxStorageSlots || layout.uniforms > kGpuMaxUniformSlots ||
+        layout.writeTextures > kGpuMaxWriteTextures || layout.writeBuffers > kGpuMaxWriteBuffers) {
+        fail(std::string{"createShader: more resources than a compute shader may have, the limits are kGpuMax* ("} + desc.debugName + ")");
+        return {};
+    }
+    if (layout.writeTextures + layout.writeBuffers == 0 || layout.threads[0] * layout.threads[1] * layout.threads[2] == 0) {
+        fail(std::string{"createShader: a compute shader needs threadCount and something it writes ("} + desc.debugName + ")");
+        return {};
+    }
+    auto code = std::make_unique<ComputeCode_t>();
+    code->bytes.assign(desc.code.begin(), desc.code.end());
+    code->entry = desc.entryPoint;
+    code->format = desc.format;
+    code->layout = layout;
+    return m_shaders.create({.uniformBufferCount = desc.uniformBufferCount, .compute = std::move(code)});
+}
+
+GpuComputePipelineHandle_t CSdlGpuDevice::createComputePipeline(const GpuComputePipelineDesc_t& desc) {
+    const SdlShader_t* shader = m_shaders.get(desc.shader);
+    if (m_device == nullptr || shader == nullptr || shader->compute == nullptr) {
+        fail(std::string{"createComputePipeline: not a compute shader ("} + desc.debugName + ")");
+        return {};
+    }
+    const ComputeCode_t& code = *shader->compute;
+    SDL_GPUComputePipelineCreateInfo info{};
+    info.code_size = code.bytes.size();
+    info.code = reinterpret_cast<const Uint8*>(code.bytes.data());
+    info.entrypoint = code.entry.c_str();
+    info.format = toSdl(code.format);
+    info.num_samplers = code.layout.samplers;
+    info.num_readonly_storage_buffers = code.layout.storageBuffers;
+    info.num_readwrite_storage_textures = code.layout.writeTextures;
+    info.num_readwrite_storage_buffers = code.layout.writeBuffers;
+    info.num_uniform_buffers = code.layout.uniforms;
+    info.threadcount_x = code.layout.threads[0];
+    info.threadcount_y = code.layout.threads[1];
+    info.threadcount_z = code.layout.threads[2];
+    info.props = nameProperties(SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, desc.debugName);
+    SDL_GPUComputePipeline* pipeline = SDL_CreateGPUComputePipeline(m_device, &info);
+    destroyProperties(info.props);
+    if (pipeline == nullptr) {
+        fail(std::string{"could not create compute pipeline ("} + desc.debugName + ", " + code.entry + "): " + SDL_GetError());
+        return {};
+    }
+    return m_computePipelines.create({.pipeline = pipeline, .layout = code.layout, .name = desc.debugName});
+}
+
+void CSdlGpuDevice::destroy(GpuComputePipelineHandle_t handle) {
+    if (auto item = m_computePipelines.destroy(handle)) {
+        release({.kind = SdlPendingRelease_t::EKind::kComputePipeline, .object = item->pipeline});
+    }
+}
+
+void CSdlGpuDevice::beginComputePass(const GpuComputePassDesc_t& pass) {
+    const std::string name = pass.debugName != nullptr ? pass.debugName : "";
+    const auto reject = [&](const char* why) { fail(std::string{"beginComputePass: "} + why + " (" + name + ")"); };
+    if (pass.textureCount > kGpuMaxWriteTextures || pass.bufferCount > kGpuMaxWriteBuffers) {
+        reject("more than kGpuMaxWriteTextures textures or kGpuMaxWriteBuffers buffers");
+        return;
+    }
+    std::array<SDL_GPUStorageTextureReadWriteBinding, kGpuMaxWriteTextures> textures{};
+    std::array<SDL_GPUStorageBufferReadWriteBinding, kGpuMaxWriteBuffers> buffers{};
+    for (uint32_t i = 0; i < pass.textureCount; ++i) {
+        const SdlTexture_t* record = m_textures.get(pass.textures[i]);
+        if (record == nullptr) {
+            reject("invalid texture");
+            return;
+        }
+        if (!hasFlag(record->usage, EGpuTextureUsage::kStorageWrite)) {
+            reject("a texture was created without EGpuTextureUsage::kStorageWrite");
+            return;
+        }
+        if (std::ranges::contains(pass.textures.begin(), pass.textures.begin() + i, pass.textures[i])) {
+            reject("the same texture twice");
+            return;
+        }
+        textures[i].texture = record->texture;
+    }
+    for (uint32_t i = 0; i < pass.bufferCount; ++i) {
+        const SdlBuffer_t* record = m_buffers.get(pass.buffers[i]);
+        if (record == nullptr) {
+            reject("invalid buffer");
+            return;
+        }
+        if (!hasFlag(record->usage, EGpuBufferUsage::kStorageWrite)) {
+            reject("a buffer was created without EGpuBufferUsage::kStorageWrite");
+            return;
+        }
+        if (std::ranges::contains(pass.buffers.begin(), pass.buffers.begin() + i, pass.buffers[i])) {
+            reject("the same buffer twice");
+            return;
+        }
+        buffers[i].buffer = record->buffer;
+    }
+    SDL_GPUCommandBuffer* target = copyCommands("beginComputePass");
+    if (target == nullptr) {
+        return;
+    }
+    m_passDebugGroup = !name.empty();
+    if (m_passDebugGroup) {
+        SDL_PushGPUDebugGroup(target, pass.debugName);
+    }
+    m_computePass = SDL_BeginGPUComputePass(target, textures.data(), pass.textureCount, buffers.data(), pass.bufferCount);
+    for (uint32_t i = 0; i < kGpuMaxWriteTextures; ++i) {
+        m_writtenTextures[i] = textures[i].texture;
+    }
+    for (uint32_t i = 0; i < kGpuMaxWriteBuffers; ++i) {
+        m_writtenBuffers[i] = buffers[i].buffer;
+    }
+    m_writtenTextureCount = pass.textureCount;
+    m_writtenBufferCount = pass.bufferCount;
+    m_computeLayout.reset();
+    ++m_stats.computePasses;
+    markStageDirty(kComputeStage);
+}
+
+void CSdlGpuDevice::endComputePass() {
+    if (m_computePass == nullptr) {
+        return;
+    }
+    SDL_EndGPUComputePass(m_computePass);
+    m_computePass = nullptr;
+    m_computeLayout.reset();
+    clearStageBindings(kComputeStage);
+    if (m_passDebugGroup) {
+        SDL_PopGPUDebugGroup(m_commands);
+        m_passDebugGroup = false;
+    }
+}
+
+void CSdlGpuDevice::bindComputePipeline(GpuComputePipelineHandle_t pipeline) {
+    const SdlComputePipeline_t* record = m_computePipelines.get(pipeline);
+    if (m_computePass == nullptr || record == nullptr) {
+        return;
+    }
+    if (record->layout.writeTextures > m_writtenTextureCount || record->layout.writeBuffers > m_writtenBufferCount) {
+        fail("bindComputePipeline: " + record->name + " writes " + std::to_string(record->layout.writeTextures) + " textures and " +
+             std::to_string(record->layout.writeBuffers) + " buffers, the pass has " + std::to_string(m_writtenTextureCount) + " and " +
+             std::to_string(m_writtenBufferCount));
+        m_computeLayout.reset();
+        return;
+    }
+    SDL_BindGPUComputePipeline(m_computePass, record->pipeline);
+    m_computeLayout = record->layout;
+    ++m_stats.pipelineBinds;
+    markStageDirty(kComputeStage);
+}
+
+std::string CSdlGpuDevice::missingForDispatch() const {
+    if (m_computePass == nullptr) {
+        return "no compute pass is open";
+    }
+    if (!m_computeLayout) {
+        return "no pipeline is bound";
+    }
+    for (uint32_t slot = 0; slot < m_computeLayout->samplers; ++slot) {
+        SDL_GPUTexture* texture = m_textureSlots[kComputeStage][slot].texture;
+        if (texture == nullptr) {
+            return "texture slot " + std::to_string(slot) + " is not bound";
+        }
+        if (std::ranges::contains(m_writtenTextures, texture)) {
+            return "the pass writes the texture of slot " + std::to_string(slot) + ": read it in the next pass";
+        }
+    }
+    for (uint32_t slot = 0; slot < m_computeLayout->storageBuffers; ++slot) {
+        SDL_GPUBuffer* buffer = m_storageSlots[kComputeStage][slot].buffer;
+        if (buffer == nullptr) {
+            return "storage buffer slot " + std::to_string(slot) + " is not bound";
+        }
+        if (std::ranges::contains(m_writtenBuffers, buffer)) {
+            return "the pass writes the buffer of slot " + std::to_string(slot) + ": read it in the next pass";
+        }
+    }
+    for (uint32_t slot = 0; slot < m_computeLayout->uniforms; ++slot) {
+        if (m_uniforms[kComputeStage][slot].size == 0) {
+            return "uniform slot " + std::to_string(slot) + " is not set";
+        }
+    }
+    return {};
+}
+
+void CSdlGpuDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
+    if (std::string missing = missingForDispatch(); !missing.empty()) {
+        fail("dispatch: " + missing);
+        return;
+    }
+    // Only the slots the shader has: a backend may refuse the others.
+    for (uint32_t slot = 0; slot < m_computeLayout->uniforms; ++slot) {
+        UniformSlot_t& uniform = m_uniforms[kComputeStage][slot];
+        if (std::exchange(uniform.dirty, false)) {
+            SDL_PushGPUComputeUniformData(m_commands, slot, uniform.data.data(), uniform.size);
+        }
+    }
+    for (uint32_t slot = 0; slot < m_computeLayout->samplers; ++slot) {
+        TextureSlot_t& texture = m_textureSlots[kComputeStage][slot];
+        if (std::exchange(texture.dirty, false)) {
+            const SDL_GPUTextureSamplerBinding binding{.texture = texture.texture, .sampler = texture.sampler};
+            SDL_BindGPUComputeSamplers(m_computePass, slot, &binding, 1);
+        }
+    }
+    for (uint32_t slot = 0; slot < m_computeLayout->storageBuffers; ++slot) {
+        StorageSlot_t& storage = m_storageSlots[kComputeStage][slot];
+        if (std::exchange(storage.dirty, false)) {
+            SDL_BindGPUComputeStorageBuffers(m_computePass, slot, &storage.buffer, 1);
+        }
+    }
+    SDL_DispatchGPUCompute(m_computePass, groupsX, groupsY, groupsZ);
+    ++m_stats.dispatches;
+}
+
+// ===========================================================================
 // copies
 // ===========================================================================
 
 const SdlTexture_t* CSdlGpuDevice::resolve(GpuTextureRegion_t& region) const {
     const SdlTexture_t* record = m_textures.get(region.texture);
-    if (record == nullptr || region.mip >= record->info.mipLevels || region.layer >= record->info.layers) {
+    if (record == nullptr || region.mip >= record->info.mipLevels || region.layer >= record->info.layers * record->info.depth) {
         return nullptr;
     }
     const uint32_t mipWidth = std::max(record->info.width >> region.mip, 1u);
@@ -1147,7 +1455,7 @@ void CSdlGpuDevice::uploadTexture(const GpuTextureRegion_t& region, std::span<co
     if (target == nullptr) {
         return;
     }
-    if (!recordTextureUpload(m_device, target, record->texture, resolved, pixels.first(bytes))) {
+    if (!recordTextureUpload(m_device, target, record->texture, record->info.type, resolved, pixels.first(bytes))) {
         fail(std::string{"uploadTexture: transfer failed: "} + SDL_GetError());
         return;
     }
@@ -1173,13 +1481,16 @@ void CSdlGpuDevice::copyTexture(const GpuTextureRegion_t& from, const GpuTexture
         return;
     }
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(target);
-    const SDL_GPUTextureLocation a{.texture = sourceRecord->texture, .mip_level = source.mip, .layer = source.layer, .x = source.x, .y = source.y, .z = 0};
+    const SlicePlace_t from3d = placeOf(sourceRecord->info.type, source.layer);
+    const SlicePlace_t to3d = placeOf(destinationRecord->info.type, destination.layer);
+    const SDL_GPUTextureLocation a{
+        .texture = sourceRecord->texture, .mip_level = source.mip, .layer = from3d.layer, .x = source.x, .y = source.y, .z = from3d.z};
     const SDL_GPUTextureLocation b{.texture = destinationRecord->texture,
                                    .mip_level = destination.mip,
-                                   .layer = destination.layer,
+                                   .layer = to3d.layer,
                                    .x = destination.x,
                                    .y = destination.y,
-                                   .z = 0};
+                                   .z = to3d.z};
     SDL_CopyGPUTextureToTexture(pass, &a, &b, source.width, source.height, 1, false);
     SDL_EndGPUCopyPass(pass);
 }
@@ -1190,6 +1501,10 @@ void CSdlGpuDevice::blitTexture(const GpuTextureRegion_t& from, const GpuTexture
     const SdlTexture_t* sourceRecord = resolve(source);
     const SdlTexture_t* destinationRecord = resolve(destination);
     if (sourceRecord == nullptr || destinationRecord == nullptr) {
+        return;
+    }
+    if (destinationRecord->info.type == EGpuTextureType::k3d) {
+        fail("blitTexture: the destination cannot be a 3D texture");
         return;
     }
     SDL_GPUCommandBuffer* target = copyCommands("blitTexture");
@@ -1265,12 +1580,13 @@ std::vector<std::byte> CSdlGpuDevice::readTexture(const GpuTextureRegion_t& regi
         return {};
     }
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(target);
+    const SlicePlace_t place = placeOf(record->info.type, resolved.layer);
     const SDL_GPUTextureRegion source{.texture = record->texture,
                                       .mip_level = resolved.mip,
-                                      .layer = resolved.layer,
+                                      .layer = place.layer,
                                       .x = resolved.x,
                                       .y = resolved.y,
-                                      .z = 0,
+                                      .z = place.z,
                                       .w = resolved.width,
                                       .h = resolved.height,
                                       .d = 1};

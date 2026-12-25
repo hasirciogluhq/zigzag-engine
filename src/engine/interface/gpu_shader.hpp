@@ -20,6 +20,22 @@ namespace zigzag {
     return EShaderTarget::kSpirv;
 }
 
+// Bytecode + reflection -> what createShader() takes. The result points into `code` and `name`.
+[[nodiscard]] inline GpuShaderDesc_t gpuShaderDescOf(const ShaderBytecode_t& code, const ShaderReflection_t& reflection, EGpuShaderFormat format,
+                                                     EShaderStage stage, const char* name) {
+    return {.stage = stage,
+            .format = format,
+            .code = std::as_bytes(std::span{code.bytes}),
+            .entryPoint = code.entry.c_str(),
+            .uniformBufferCount = reflection.uniformBufferCount(),
+            .samplerCount = reflection.samplerCount(),
+            .storageBufferCount = reflection.storageBufferCount() - reflection.writeBufferCount(),
+            .debugName = name,
+            .writeTextureCount = reflection.writeTextureCount(),
+            .writeBufferCount = reflection.writeBufferCount(),
+            .threadCount = reflection.threadCount};
+}
+
 // Bytecode + reflection of a ready shader -> GPU shader. Invalid handle: `error` says why (untouched on success).
 [[nodiscard]] inline GpuShaderHandle_t makeGpuShader(IGraphics& graphics, const IShaders& shaders, ShaderId_t id, EShaderStage stage,
                                                      const char* name, std::string& error) {
@@ -30,14 +46,7 @@ namespace zigzag {
         error = "no bytecode for this device's shader format";
         return {};
     }
-    const GpuShaderHandle_t shader = graphics.createShader({.stage = stage,
-                                                            .format = format,
-                                                            .code = std::as_bytes(std::span{code->bytes}),
-                                                            .entryPoint = code->entry.c_str(),
-                                                            .uniformBufferCount = reflection->uniformBufferCount(),
-                                                            .samplerCount = reflection->samplerCount(),
-                                                            .storageBufferCount = reflection->storageBufferCount(),
-                                                            .debugName = name});
+    const GpuShaderHandle_t shader = graphics.createShader(gpuShaderDescOf(*code, *reflection, format, stage, name));
     if (!shader.valid()) {
         error = graphics.lastError();
     }

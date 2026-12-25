@@ -179,6 +179,60 @@ TEST_F(ShaderCompiler, CompilesEachStageForSpirvAndMsl) {
     EXPECT_EQ(compute.reflection.storageBuffers[0].set, 1u);
 }
 
+// Metal has one row of texture slots and one of buffer slots: what a compute shader writes must not land on what it
+// reads, although u0 and t0 have the same number.
+TEST_F(ShaderCompiler, WrittenResourcesComeAfterTheReadOnesOnMetal) {
+    constexpr char kSource[] = R"(
+Texture2D<float4> first : register(t0, space0);
+SamplerState firstSampler : register(s0, space0);
+StructuredBuffer<float> table : register(t1, space0);
+RWTexture2D<float4> image : register(u0, space1);
+RWStructuredBuffer<float> values : register(u1, space1);
+cbuffer Params : register(b0, space2) { float4 scale; };
+[numthreads(1, 1, 1)]
+void main_compute(uint3 id : SV_DispatchThreadID) {
+    image[id.xy] = first.SampleLevel(firstSampler, float2(0.0, 0.0), 0) * scale;
+    values[id.x] = table[id.x];
+}
+)";
+    const ShaderCompileResult_t msl = compile(kSource, "main_compute", EShaderKind::kCompute, EShaderTarget::kMsl);
+    ASSERT_TRUE(msl.ok()) << (msl.errors.empty() ? msl.log : msl.errors.front().message);
+    const std::string text = textOf(msl.bytecode);
+    for (const char* part : {"first [[texture(0)]]", "sampler(0)", "access::write> image [[texture(1)]]", "[[buffer(0)]]", "table_1 [[buffer(1)]]",
+                             "values_1 [[buffer(2)]]"}) {
+        EXPECT_NE(text.find(part), std::string::npos) << part << "\n" << text;
+    }
+    EXPECT_EQ(msl.reflection.writeTextureCount(), 1u);
+    EXPECT_EQ(msl.reflection.writeBufferCount(), 1u);
+    EXPECT_EQ(msl.reflection.storageBufferCount(), 2u);
+}
+
+TEST_F(ShaderCompiler, AComputeRegisterInTheWrongPlaceIsAnError) {
+    struct Case_t {
+        const char* declaration;
+        const char* expected;
+    };
+    for (const Case_t& item : {Case_t{"RWStructuredBuffer<float> values : register(u0, space0);", "register(u0, space1)"},
+                               Case_t{"RWStructuredBuffer<float> values : register(u1, space1);", "register(u0, space1)"},
+                               Case_t{"RWTexture2D<float> image : register(u0, space0); RWStructuredBuffer<float> values : register(u0, space1);",
+                                      "register(u0, space1)"},
+                               Case_t{"StructuredBuffer<float> table : register(t0, space1); RWStructuredBuffer<float> values : register(u0, space1);",
+                                      "register(t0, space0)"},
+                               Case_t{"RWTexture2D<float> image : register(u1, space1); RWStructuredBuffer<float> values : register(u0, space1);",
+                                      "register(u0, space1)"},
+                               Case_t{"cbuffer P : register(b0, space0) { float4 p; }; RWStructuredBuffer<float> values : register(u0, space1);",
+                                      "register(b0, space2)"}}) {
+        const std::string source = std::string{item.declaration} + "\n[numthreads(1, 1, 1)]\nvoid main_compute(uint3 id : SV_DispatchThreadID) { values[id.x] = 1.0; }\n";
+        for (const EShaderTarget target : {EShaderTarget::kSpirv, EShaderTarget::kMsl}) {
+            const ShaderCompileResult_t result = compile(source.c_str(), "main_compute", EShaderKind::kCompute, target);
+            ASSERT_FALSE(result.ok()) << item.declaration;
+            ASSERT_FALSE(result.errors.empty());
+            EXPECT_NE(result.errors.front().message.find(item.expected), std::string::npos) << result.errors.front().message;
+            EXPECT_FALSE(result.errors.front().file.empty());
+        }
+    }
+}
+
 TEST_F(ShaderCompiler, AnErrorReportsFileAndLine) {
     const ShaderCompileResult_t result =
         compile("float4 broken() : SV_Target0 {\n    float4 color = 1.0;\n    return colour;\n}\n", "broken", EShaderKind::kFragment,

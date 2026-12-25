@@ -21,7 +21,9 @@ namespace {
 // glslang (its HLSL front end) turns HLSL into SPIR-V; SPIRV-Cross turns SPIR-V into MSL and reads the reflection.
 // DXC is not used: it does not build through xmake on macOS arm64 (docs/shaders.md), so there is no DXIL either.
 
-constexpr uint32_t kComputeWriteSet = 1;  // compute: read-write resources live in set 1
+constexpr uint32_t kComputeReadSet = 0;     // compute: textures, then read-only storage buffers
+constexpr uint32_t kComputeWriteSet = 1;    // compute: written textures, then written buffers
+constexpr uint32_t kComputeUniformSet = 2;  // compute: uniform blocks
 
 // glslang wants InitializeProcess() once per process before any compile; it is never undone (FinalizeProcess at
 // DLL unload would race with nothing gained).
@@ -226,11 +228,11 @@ ShaderReflection_t reflect(const spirv_cross::Compiler& compiler, EShaderKind ki
         reflection.textures.push_back(resourceOf(compiler, texture, true));
     }
     for (const spirv_cross::Resource& image : resources.storage_images) {
-        const bool writable = kind == EShaderKind::kCompute && decoration(compiler, image.id, spv::DecorationDescriptorSet) == kComputeWriteSet;
-        reflection.storageTextures.push_back(resourceOf(compiler, image, !writable));
+        reflection.storageTextures.push_back(resourceOf(compiler, image, kind != EShaderKind::kCompute));
     }
     for (const spirv_cross::Resource& buffer : resources.storage_buffers) {
-        const bool writable = kind == EShaderKind::kCompute && decoration(compiler, buffer.id, spv::DecorationDescriptorSet) == kComputeWriteSet;
+        // By its HLSL type, not by its register: checkComputeRegisters compares the two.
+        const bool writable = kind == EShaderKind::kCompute && !compiler.get_buffer_block_flags(buffer.id).get(spv::DecorationNonWritable);
         reflection.storageBuffers.push_back(resourceOf(compiler, buffer, !writable));
     }
     if (kind == EShaderKind::kCompute) {
@@ -247,6 +249,36 @@ ShaderReflection_t reflect(const spirv_cross::Compiler& compiler, EShaderKind ki
     return reflection;
 }
 
+// Compute only: whether every resource sits where SDL_GPU looks for it (shader_types.hpp). A wrong register would bind
+// something else without a word, on one backend and not on the other, so it is an error here. "" when all is well.
+std::string checkComputeRegisters(const ShaderReflection_t& reflection) {
+    std::array<uint32_t, 3> next{};
+    std::string error;
+    const auto expect = [&](std::string_view what, const std::string& name, char letter, uint32_t set, uint32_t slot, uint32_t wantedSet) {
+        const uint32_t wantedSlot = next[wantedSet]++;
+        if (error.empty() && (set != wantedSet || slot != wantedSlot)) {
+            error = std::string{what} + " '" + name + "' must be register(" + letter + std::to_string(wantedSlot) + ", space" +
+                    std::to_string(wantedSet) + "), it is at " + std::to_string(slot) + ", space" + std::to_string(set) +
+                    ". Compute registers have no gaps: textures then read-only buffers in space0, written textures then "
+                    "written buffers in space1, uniform blocks in space2";
+        }
+    };
+    for (const ShaderResource_t& texture : reflection.textures) {
+        expect("texture", texture.name, 't', texture.set, texture.slot, kComputeReadSet);
+    }
+    for (const ShaderResource_t& texture : reflection.storageTextures) {
+        expect("written texture", texture.name, 'u', texture.set, texture.slot, kComputeWriteSet);
+    }
+    for (const ShaderResource_t& buffer : reflection.storageBuffers) {
+        expect(buffer.readOnly ? "read-only buffer" : "written buffer", buffer.name, buffer.readOnly ? 't' : 'u', buffer.set, buffer.slot,
+               buffer.readOnly ? kComputeReadSet : kComputeWriteSet);
+    }
+    for (const ShaderUniformBlock_t& block : reflection.uniformBlocks) {
+        expect("uniform block", block.name, 'b', block.set, block.slot, kComputeUniformSet);
+    }
+    return error;
+}
+
 // --- MSL ---
 
 spv::ExecutionModel executionModelOf(EShaderKind kind) {
@@ -261,6 +293,7 @@ spv::ExecutionModel executionModelOf(EShaderKind kind) {
 // SDL_GPU's Metal order: [[texture]] sampled textures then storage textures, [[sampler]] matching the textures,
 // [[buffer]] uniform buffers then storage buffers. The SPIR-V binding numbers already follow that order per set,
 // so a texture keeps its binding, a uniform block its slot, and storage buffers come after the uniform blocks.
+// Metal has no sets: what a compute shader writes (u0.. of its own set) comes after everything it reads.
 void bindForMetal(spirv_cross::CompilerMSL& msl, const ShaderReflection_t& reflection, spv::ExecutionModel model) {
     const auto add = [&](uint32_t set, uint32_t binding, uint32_t buffer, uint32_t texture, uint32_t sampler) {
         spirv_cross::MSLResourceBinding resource;
@@ -279,11 +312,14 @@ void bindForMetal(spirv_cross::CompilerMSL& msl, const ShaderReflection_t& refle
         add(texture.set, texture.slot, 0, texture.slot, texture.slot);
     }
     for (const ShaderResource_t& image : reflection.storageTextures) {
-        add(image.set, image.slot, 0, image.slot, 0);
+        add(image.set, image.slot, 0, image.readOnly ? image.slot : reflection.samplerCount() + image.slot, 0);
     }
     // Storage buffers: numbered from 0 within their set after the textures, placed after the uniform buffers.
     const uint32_t firstBuffer = reflection.uniformBufferCount();
     std::array<uint32_t, 4> nextInSet{};
+    if (reflection.kind == EShaderKind::kCompute) {
+        nextInSet[kComputeWriteSet] = reflection.storageBufferCount() - reflection.writeBufferCount();
+    }
     for (const ShaderResource_t& buffer : reflection.storageBuffers) {
         const uint32_t set = std::min<uint32_t>(buffer.set, 3);
         add(buffer.set, buffer.slot, firstBuffer + nextInSet[set]++, 0, 0);
@@ -300,7 +336,15 @@ std::expected<ShaderBytecode_t, std::string> toMsl(const std::vector<uint32_t>& 
         options.platform = spirv_cross::CompilerMSL::Options::macOS;
         msl.set_msl_options(options);
         bindForMetal(msl, reflection, model);
+        for (const spirv_cross::Resource& image : msl.get_shader_resources().storage_images) {
+            // access::write unless the shader reads it (SPIRV-Cross takes this back then): read_write is a feature of
+            // its own that not every Mac has for every format.
+            msl.set_decoration(image.id, spv::DecorationNonReadable);
+        }
         const std::string text = msl.compile();
+        if (desc.kind == EShaderKind::kCompute && msl.needs_buffer_size_buffer()) {
+            return std::unexpected("GetDimensions() of a structured buffer has no value on Metal: pass the count in a uniform block");
+        }
         return ShaderBytecode_t{.target = EShaderTarget::kMsl,
                                 .bytes = {text.begin(), text.end()},
                                 .entry = msl.get_cleansed_entry_point_name(desc.entry, model)};
@@ -339,6 +383,9 @@ std::expected<std::vector<uint32_t>, ShaderCompileResult_t> toSpirv(const Shader
     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_0);
     shader.setHlslIoMapping(true);  // register(b1, space3) -> binding 1, set 3
     shader.setAutoMapLocations(true);
+    // RWTexture2D<float4> says nothing about the format of the texture: without this glslang would assume RGBA32F, and
+    // writing any other format through it is undefined on Vulkan.
+    shader.setNoStorageFormat(desc.kind == EShaderKind::kCompute);
     // t<n> + s<n> become one combined image sampler (what SDL_GPU binds); the SamplerStates disappear.
     shader.setTextureSamplerTransformMode(EShTexSampTransUpgradeTextureRemoveSampler);
     if (desc.debugInfo) {
@@ -387,7 +434,7 @@ std::vector<uint8_t> bytesOf(const std::vector<uint32_t>& words) {
 std::string makeVersion() {
     const glslang::Version version = glslang::GetVersion();
     return "glslang " + std::to_string(version.major) + "." + std::to_string(version.minor) + "." +
-           std::to_string(version.patch) + " spirv-cross msl2.1; zigzag shadercompiler 1";
+           std::to_string(version.patch) + " spirv-cross msl2.1; zigzag shadercompiler 2";
 }
 
 // ShaderCompiler001: holds no state; every call stands alone.
@@ -411,6 +458,13 @@ public:
             result.reflection = reflect(compiler, desc.kind);
         } catch (const std::exception& error) {
             return failure(std::string{"spirv-cross: "} + error.what());
+        }
+        if (desc.kind == EShaderKind::kCompute) {
+            if (std::string error = checkComputeRegisters(result.reflection); !error.empty()) {
+                ShaderCompileResult_t failed = failure(std::move(error));
+                failed.errors.front().file = desc.name;
+                return failed;
+            }
         }
         if (desc.target == EShaderTarget::kSpirv) {
             result.bytecode = {.target = EShaderTarget::kSpirv, .bytes = bytesOf(*spirv), .entry = desc.entry};
