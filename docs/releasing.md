@@ -24,7 +24,7 @@ After `1.0.0`, remove `versioning`, `prerelease` and `prerelease-type` from `rel
 
 | Job | What it does |
 | --- | --- |
-| `test` | Unit and end-to-end tests on Linux, Windows and macOS. The machines have no GPU, display or sound device: those tests are skipped |
+| `test` | Unit and end-to-end tests on Linux and Windows. The machines have no GPU: tests that draw are skipped. macOS is not in CI: run `xmake test` on a Mac before a release |
 | `sdk` | Makes the Linux and Windows archives, unpacks them elsewhere and builds and runs `src/tests/sdk` with xmake, CMake, MSBuild and pkg-config |
 
 GitHub runs no workflows on the pull request release-please opens (it uses the workflow's own token). The same commits were checked on `main`.

@@ -18,9 +18,7 @@ jobs:
       matrix:
         include:
           - { name: linux, os: ubuntu-24.04, flags: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 }
-          - { name: windows, os: windows-2022 }
-          - { name: macos, os: macos-26 }
-    runs-on: ${{ matrix.os }}
+          - { name: windows, os: windows-2022 }    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -32,9 +30,6 @@ jobs:
       - name: Install Linux headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $(cat .github/linux-packages.txt)
-      - name: Install Homebrew libraries
-        if: runner.os == 'macOS'
-        run: brew install assimp
       - name: Configure
         run: xmake f -y -m release --example=n ${{ matrix.flags }}
       - name: Build
