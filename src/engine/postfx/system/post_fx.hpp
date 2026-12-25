@@ -36,6 +36,7 @@ struct PostEffect_t {
     std::vector<uint32_t> slots;  // per parameter: its postParams index, or its texture index for a texture
     uint32_t uniformCount = 0;    // non-texture parameters; postParams[uniformCount] is free for the passes
     bool requiresDepth = false;
+    bool sunShadow = false;
 };
 
 struct PostSetting_t {
@@ -100,6 +101,7 @@ struct PostFrameInfo_t {
     float time = 0.0f;
     int quality = 1;
     PostCamera_t camera;
+    const PostRenderDesc_t* desc = nullptr;  // the render() argument: sun, view, projection
 };
 
 struct PostPass_t {
@@ -111,6 +113,7 @@ struct PostPass_t {
     EGpuBlend blend = EGpuBlend::kNone;
     EGpuLoadOp load = EGpuLoadOp::kDontCare;
     const char* name = "postfx";
+    bool sunShadow = false;  // bind postfx_sun.hlsli's block and atlas
 };
 
 // Interface: IPostFx (PostFx001). The CPU side (effects, stacks, volumes) is in post_fx.cpp, the GPU side (shaders,
@@ -182,6 +185,7 @@ private:
     void runBloom(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void runDof(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void draw(const PostPass_t& pass);
+    void bindSun();
     [[nodiscard]] PostParams_t packParams(const PostEffect_t& effect, const PostSetting_t& setting,
                                           std::array<GpuTextureHandle_t, kPostMaxTextures>& textures) const;
     [[nodiscard]] bool varOn(const std::string& name) const;

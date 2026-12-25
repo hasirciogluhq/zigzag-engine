@@ -110,6 +110,18 @@ float lightingShadow(int shadowIndex, float3 position, float3 normal, float ndl)
     return lit / 9.0;
 }
 
+// Where a world position lies in a shadow view: atlas uv and depth (the axes of LightingShadow_t::atlasMatrix).
+float3 lightingShadowPosition(int shadowIndex, float3 position) {
+    float4 projected = mul(lightingShadows[shadowIndex].atlasMatrix, float4(position, 1.0));
+    return projected.xyz / projected.w;
+}
+
+// The depth stored in the atlas at an atlas uv, without comparison and without filtering (0 at the light, 1 = nothing
+// drawn). For the blocker search of soft shadows: keep the uv inside lightingShadows[i].rect.
+float lightingShadowDepth(float2 atlasUv) {
+    return lightingShadowAtlas.Load(int3(int2(atlasUv / lightingShadowParams.x), 0));
+}
+
 float3 lightingAmbient(float3 normal) {
     return lerp(lightingAmbientGround.rgb, lightingAmbientSky.rgb, normal.y * 0.5 + 0.5);
 }

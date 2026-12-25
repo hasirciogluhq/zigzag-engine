@@ -82,6 +82,20 @@ Functions (stable):
 | `evaluateSky(direction)` | Sky gradient + the first directional light's glow and disc |
 | `lightingAmbient(normal)` | The ambient colour |
 | `lightingShadow(index, position, normal, ndl)` / `lightingSunShadow(position, normal)` | One shadow view / the sun's cascaded shadow; 1 lit, 0 shadowed |
+| `lightingShadowPosition(index, position)` | Where a world position lies in shadow view `index`: atlas uv and depth |
+| `lightingShadowDepth(atlasUv)` | The depth stored in the atlas there, without comparison or filtering (1: nothing drawn) |
+
+The last two are for a game's own shadow filter, e.g. the blocker search of soft shadows (PCSS). They read the same `t8` binding as the comparison and cost nothing when unused. Keep the taps inside `lightingShadows[index].rect`:
+
+```hlsl
+int cascade = (int)lightingDirectional[0].coneShadow.z;            // the sun's first shadow view, -1: none
+float3 uvz = lightingShadowPosition(cascade, position);
+float4 rect = lightingShadows[cascade].rect;
+float blocker = lightingShadowDepth(clamp(uvz.xy + offset, rect.xy, rect.zw - lightingShadowParams.x));
+bool blocked = blocker < uvz.z - lightingShadows[cascade].params.x;
+```
+
+`LightingFrame_t::sun` (`SunShadow_t`, `sun_shadow.hpp`) hands the sun's direction, colour, cascade matrices, rectangles, splits and biases to readers outside a lit shader; the renderer passes it to post effects (`PostEffectDesc_t::sunShadow`, `docs/postfx.md`). It is valid until the next view's shadows are drawn into the atlas.
 
 `position` is world space, `normal` the normalized geometric normal (the anti-acne offset is applied inside), `view` points from the surface to the camera. Results are linear HDR radiance without fog.
 
@@ -100,4 +114,4 @@ Read at each `prepare`; a change of the atlas size or light capacity recreates t
 
 ## Tests
 
-No display: cluster index vs the cluster boxes, clusters equal a brute-force sphere / box test, cascade splits cover near..distance without gaps, cascade matrices hold their slice's corners and move by whole texels under small camera moves, atlas packing (no overlaps, inside the atlas, groups whole), light limit and shadow placement by priority, frustum culling of lights, stale handles, per-frame lights, variables, environment / fog hand-over. With a GPU (skipped without one): buffers and bindings, and a picture with `assets/shaders/test_lighting.hlsl`: a sun-lit pixel, a pixel shadowed by a roof drawn only into the atlas, and a pixel reddened by a clustered point light.
+No display: cluster index vs the cluster boxes, clusters equal a brute-force sphere / box test, cascade splits cover near..distance without gaps, cascade matrices hold their slice's corners and move by whole texels under small camera moves, atlas packing (no overlaps, inside the atlas, groups whole), light limit and shadow placement by priority, frustum culling of lights, stale handles, per-frame lights, variables, environment / fog hand-over. With a GPU (skipped without one): buffers and bindings, and a picture with `assets/shaders/test_lighting.hlsl`: a sun-lit pixel, a pixel shadowed by a roof drawn only into the atlas, and a pixel reddened by a clustered point light; and with `test_shadow_atlas.hlsl` the stored depth (`Load`) next to the comparison in one shader.

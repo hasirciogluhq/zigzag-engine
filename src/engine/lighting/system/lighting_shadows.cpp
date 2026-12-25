@@ -116,4 +116,32 @@ void CLighting::addShadowView(const LightingView_t& view, const LightingSettings
     }
 }
 
+// LightingFrame_t::sun, from the light block of this view.
+void CLighting::fillSun(LightingFrame_t& frame) const {
+    frame.sun = {};
+    const auto isSun = [](const VisibleLight_t& light) { return light.kind == ELightKind::kDirectional; };
+    const auto casts = [&](const VisibleLight_t& light) { return isSun(light) && light.firstShadow >= 0; };
+    auto light = std::ranges::find_if(frame.lights, casts);
+    if (light == frame.lights.end()) {
+        light = std::ranges::find_if(frame.lights, isSun);
+    }
+    if (light == frame.lights.end()) {
+        return;
+    }
+    const GpuLight_t& gpu = m_uniforms.directional[light->gpuIndex];
+    frame.sun = {.present = true, .direction = gpu.directionType, .color = gpu.colorIntensity, .atlas = m_atlas, .atlasSize = m_atlasSize};
+    if (light->firstShadow < 0) {
+        return;
+    }
+    frame.sun.cascadeCount = light->shadowCount;
+    for (uint32_t c = 0; c < light->shadowCount; ++c) {
+        const GpuShadow_t& shadow = m_uniforms.shadows[static_cast<uint32_t>(light->firstShadow) + c];
+        const auto i = static_cast<glm::length_t>(c);
+        frame.sun.matrices[c] = shadow.atlasMatrix;
+        frame.sun.rects[c] = shadow.rect;
+        frame.sun.splits[i] = frame.cascadeSplits[c + 1];
+        frame.sun.depthBias[i] = shadow.params.x + shadow.params.w;
+    }
+}
+
 }  // namespace zigzag

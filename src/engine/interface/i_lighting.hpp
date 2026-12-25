@@ -3,6 +3,7 @@
 #include "engine/interface/graphics_types.hpp"
 #include "engine/interface/i_graphics.hpp"
 #include "engine/interface/shader_types.hpp"
+#include "engine/interface/sun_shadow.hpp"
 
 #include <array>
 #include <cstddef>
@@ -219,7 +220,9 @@ struct LightingFrame_t {
     Fog_t fog;                    // the environment's fog, for the renderer's view block (lighting binds no fog)
     uint32_t droppedLights = 0;  // over light_max (or the directional limit), lowest priority first
     uint32_t droppedShadows = 0;  // shadow casters that got no atlas space (or shadow_quality too low)
+    SunShadow_t sun;              // for readers of the atlas outside lighting.hlsli (post effects)
 };
+static_assert(kSunMaxCascades == kLightingMaxCascades);
 
 // --- GPU bindings ---
 

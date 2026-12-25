@@ -924,6 +924,126 @@ TEST_F(SceneDepth, TheFadeIsTheSameWithRenderScale) {
     }
 }
 
+// --- the sun's shadows in a post effect ---
+
+// A slanted sun over a ground with a floating box: the box centre (0, 2, 0) throws its shadow around x = 2.
+class SunShadow : public Window {
+protected:
+    static constexpr char kEffect[] = "window_test_sun";
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        // Every parameter and texture an effect may have, next to the sun's data (a repeated run finds it registered).
+        PostEffectDesc_t desc{.name = kEffect, .shader = "test_postfx_sun", .sunShadow = true};
+        for (uint32_t i = 0; i < kPostMaxParams; ++i) {
+            desc.parameters.push_back({.name = "p" + std::to_string(i), .defaultValue = i + 1 == kPostMaxParams ? 0.5f : 0.0f});
+        }
+        for (uint32_t i = 0; i < kPostMaxTextures; ++i) {
+            desc.parameters.push_back({.name = "t" + std::to_string(i), .type = EPostParamType::kTexture, .defaultValue = GpuTextureHandle_t{}});
+        }
+        std::ignore = postfx->registerEffect(desc);
+        stack = postfx->createStack();
+        ASSERT_TRUE(postfx->setEnabled(stack, kEffect, true)) << postfx->lastError();
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        Window::TearDown();
+    }
+
+    void addSun(bool castsShadows) {
+        lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, 0.0f},
+                                           .color = glm::vec3{0.5f}, .intensity = 1.0f, .castsShadows = castsShadows}));
+    }
+
+    std::vector<DrawItem_t> scene() {
+        const MaterialId_t white = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+        return {{.mesh = plane(6.0f), .material = white},
+                {.mesh = box(), .material = white, .transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 2.0f, 0.0f})}};
+    }
+
+    // Straight down onto (x, 0, 0) from `height`.
+    ViewDesc_t above(GpuTextureHandle_t into, float x, float height, uint32_t size) const {
+        return {.view = glm::lookAtRH(glm::vec3{x, height, 0.0f}, glm::vec3{x, 0.0f, 0.0f}, glm::vec3{0.0f, 0.0f, -1.0f}),
+                .projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f),
+                .target = into, .width = size, .height = size, .postStack = stack};
+    }
+
+    // The pixel that shows the ground at (x, 0, 0).
+    static Pixel_t groundAt(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, float x) {
+        const glm::vec4 clip = view.projection * view.view * glm::vec4{x, 0.0f, 0.0f, 1.0f};
+        const float u = clip.x / clip.w * 0.5f + 0.5f;
+        return pixel(pixels, targetWidth, view.x + static_cast<uint32_t>(u * static_cast<float>(view.width)), view.y + view.height / 2);
+    }
+
+    // The box spans x +-0.5 and y 1.5..2.5, so its shadow covers x = 1..3 of the ground.
+    static void expectShadowOnlyAtTwo(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view) {
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 2.0f).r, 0);
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 3.4f).r, 255);
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 0.75f).r, 255);
+    }
+
+    PostStackId_t stack;
+};
+
+TEST_F(SunShadow, APostEffectTellsLitFromShadowed) {
+    addSun(true);
+    const GpuTextureHandle_t into = target(128, 128);
+    const ViewDesc_t view = above(into, 0.0f, 10.0f, 128);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    expectShadowOnlyAtTwo(pixels, 128, view);
+    const Pixel_t p = groundAt(pixels, 128, view, 3.2f);
+    EXPECT_NEAR(p.g, 90, 2);   // 0.5 * sin 45
+    EXPECT_NEAR(p.b, 128, 2);  // the effect's own last parameter and last texture still arrive
+}
+
+// The atlas is shared: each view must get its own cascades. Different cameras, sizes and targets in one frame.
+TEST_F(SunShadow, TwoViewsInOneFrameEachGetTheirOwn) {
+    addSun(true);
+    const GpuTextureHandle_t shared = target(256, 128);
+    const GpuTextureHandle_t other = target(96, 96);
+    const ViewDesc_t first = above(shared, 0.0f, 10.0f, 128);
+    ViewDesc_t second = above(shared, 2.0f, 30.0f, 100);
+    second.x = 140;
+    second.y = 20;
+    const ViewDesc_t third = above(other, 1.5f, 6.0f, 96);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        for (const ViewDesc_t& view : {first, second, third}) {
+            renderer->setView(view);
+        }
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(shared);
+    expectShadowOnlyAtTwo(pixels, 256, first);
+    expectShadowOnlyAtTwo(pixels, 256, second);
+    expectShadowOnlyAtTwo(graphics->readTexture(other), 96, third);
+}
+
+TEST_F(SunShadow, ASunWithoutShadowsLightsEverything) {
+    addSun(false);
+    const GpuTextureHandle_t into = target(128, 128);
+    const ViewDesc_t view = above(into, 0.0f, 10.0f, 128);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const Pixel_t p = groundAt(graphics->readTexture(into), 128, view, 2.0f);
+    EXPECT_EQ(p.r, 255);
+    EXPECT_NEAR(p.g, 90, 2);
+}
+
 // --- dynamic meshes ---
 
 class DynamicMesh : public Window {

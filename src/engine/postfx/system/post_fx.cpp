@@ -446,6 +446,7 @@ bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
     effect.entries = {desc.entry};
     effect.params = desc.parameters;
     effect.requiresDepth = desc.requiresDepth;
+    effect.sunShadow = desc.sunShadow;
     addEffect(std::move(effect), desc.place, desc.relativeTo);
     return true;
 }

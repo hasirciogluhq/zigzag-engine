@@ -147,7 +147,10 @@ void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextu
                           .depth = depth,
                           .time = m_frame.timeSeconds,
                           .camera = {.position = view.eye, .nearPlane = view.nearPlane, .farPlane = view.farPlane,
-                                     .orthographic = view.orthographic}};
+                                     .orthographic = view.orthographic},
+                          .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
+                          .view = view.desc.view,
+                          .projection = view.desc.projection};
     if (view.wholeTarget) {
         post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
         post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;

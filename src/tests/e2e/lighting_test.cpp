@@ -498,6 +498,8 @@ protected:
                                       std::as_bytes(std::span{vertices}));
     }
 
+    static void groundUnderARoof(std::string_view file, EGpuFormat format, LightingFrame_t& frame, std::vector<std::byte>& pixels);
+
     static GpuVertexLayout_t positionLayout() {
         GpuVertexLayout_t layout;
         layout.bufferCount = 1;
@@ -561,8 +563,8 @@ TEST_F(LightingGpu, BuffersAreCreatedAndBindingsListed) {
 }
 
 // Camera 10 m above a grey ground looking down; the sun shines straight down; a roof over the left half (x < 0) is
-// drawn into the shadow atlas only. A red point light sits just above the lower right quarter.
-TEST_F(LightingGpu, LitAndShadowedPixels) {
+// drawn into the shadow atlas only. A red point light sits just above the lower right quarter. `file` draws the ground.
+void LightingGpu::groundUnderARoof(std::string_view file, EGpuFormat format, LightingFrame_t& frame, std::vector<std::byte>& pixels) {
     ASSERT_TRUE(vars->set("shadow_cascades", 1).has_value());
     vars->commit();
 
@@ -572,7 +574,7 @@ TEST_F(LightingGpu, LitAndShadowedPixels) {
     }
     const ShaderId_t vertexId = shaders->load("test_lighting", {.kind = EShaderKind::kVertex, .entry = "vertex_main"});
     const ShaderId_t shadowId = shaders->load("test_lighting", {.kind = EShaderKind::kFragment, .entry = "fragment_shadow"});
-    const ShaderId_t litId = shaders->load("test_lighting", {.kind = EShaderKind::kFragment, .entry = "fragment_main", .defines = litDefines});
+    const ShaderId_t litId = shaders->load(file, {.kind = EShaderKind::kFragment, .entry = "fragment_main", .defines = litDefines});
     const std::array ids{vertexId, shadowId, litId};
     ASSERT_TRUE(waitForShaders(ids)) << shaders->state(vertexId).error << shaders->state(shadowId).error << shaders->state(litId).error;
 
@@ -596,13 +598,12 @@ TEST_F(LightingGpu, LitAndShadowedPixels) {
     view.farPlane = 50.0f;
     view.width = kSize;
     view.height = kSize;
-    LightingFrame_t frame;
     lighting->prepare(view, frame);
     ASSERT_EQ(frame.shadowViews.size(), 1u);
 
     const GpuBufferHandle_t ground = quad(-10.0f, 10.0f, 0.0f, -10.0f, 10.0f);
     const GpuBufferHandle_t roof = quad(-10.0f, 0.0f, 2.0f, -10.0f, 10.0f);
-    const GpuTextureHandle_t target = graphics->createTexture({.width = kSize, .height = kSize, .format = EGpuFormat::kRgba8Unorm,
+    const GpuTextureHandle_t target = graphics->createTexture({.width = kSize, .height = kSize, .format = format,
                                                                .usage = EGpuTextureUsage::kSampled | EGpuTextureUsage::kColorTarget,
                                                                .debugName = "lighting test target"}, {});
     const std::array<std::byte, 4> white{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
@@ -616,7 +617,7 @@ TEST_F(LightingGpu, LitAndShadowedPixels) {
     const GpuPipelineHandle_t shadowPipeline = graphics->createPipeline(shadowDesc);
     GpuPipelineDesc_t litDesc{.vertexShader = vertex, .fragmentShader = litFragment, .vertexLayout = positionLayout(),
                               .colorTargetCount = 1, .debugName = "lighting test lit"};
-    litDesc.colorTargets[0] = {.format = EGpuFormat::kRgba8Unorm};
+    litDesc.colorTargets[0] = {.format = format};
     const GpuPipelineHandle_t litPipeline = graphics->createPipeline(litDesc);
     ASSERT_TRUE(ground.valid() && roof.valid() && target.valid() && dummy.valid() && sampler.valid() && shadowPipeline.valid() &&
                 litPipeline.valid()) << graphics->lastError();
@@ -654,16 +655,8 @@ TEST_F(LightingGpu, LitAndShadowedPixels) {
     graphics->draw(6, 1, 0);
     graphics->endRenderPass();
 
-    const std::vector<std::byte> pixels = graphics->readTexture(target);
-    ASSERT_EQ(pixels.size(), static_cast<size_t>(kSize) * kSize * 4) << graphics->lastError();
-    const auto at = [&](uint32_t x, uint32_t y, uint32_t channel) {
-        return std::to_integer<int>(pixels[(static_cast<size_t>(y) * kSize + x) * 4 + channel]);
-    };
-    const int shadowed = at(16, 16, 1);  // under the roof (x < 0)
-    const int lit = at(48, 16, 1);       // open sky (x > 0, z < 0)
-    EXPECT_GT(shadowed, 10) << "ambient still reaches the shadow";
-    EXPECT_GT(lit, shadowed + 60) << "lit " << lit << ", shadowed " << shadowed;
-    EXPECT_GT(at(48, 48, 0), at(48, 16, 0) + 40) << "the red point light (clustered) adds red near it";
+    pixels = graphics->readTexture(target);
+    EXPECT_EQ(pixels.size(), static_cast<size_t>(kSize) * kSize * bytesPerPixel(format)) << graphics->lastError();
 
     for (const GpuPipelineHandle_t p : {shadowPipeline, litPipeline}) {
         graphics->destroy(p);
@@ -676,6 +669,46 @@ TEST_F(LightingGpu, LitAndShadowedPixels) {
     graphics->destroy(target);
     graphics->destroy(dummy);
     graphics->destroy(sampler);
+}
+
+TEST_F(LightingGpu, LitAndShadowedPixels) {
+    LightingFrame_t frame;
+    std::vector<std::byte> pixels;
+    ASSERT_NO_FATAL_FAILURE(groundUnderARoof("test_lighting", EGpuFormat::kRgba8Unorm, frame, pixels));
+    ASSERT_EQ(pixels.size(), static_cast<size_t>(kSize) * kSize * 4);
+    const auto at = [&](uint32_t x, uint32_t y, uint32_t channel) {
+        return std::to_integer<int>(pixels[(static_cast<size_t>(y) * kSize + x) * 4 + channel]);
+    };
+    const int shadowed = at(16, 16, 1);  // under the roof (x < 0)
+    const int lit = at(48, 16, 1);       // open sky (x > 0, z < 0)
+    EXPECT_GT(shadowed, 10) << "ambient still reaches the shadow";
+    EXPECT_GT(lit, shadowed + 60) << "lit " << lit << ", shadowed " << shadowed;
+    EXPECT_GT(at(48, 48, 0), at(48, 16, 0) + 40) << "the red point light (clustered) adds red near it";
+}
+
+// One shader reads the atlas with SampleCmpLevelZero and with Load (test_shadow_atlas.hlsl).
+TEST_F(LightingGpu, TheAtlasIsReadAsPlainDepthNextToTheComparison) {
+    LightingFrame_t frame;
+    std::vector<std::byte> pixels;
+    ASSERT_NO_FATAL_FAILURE(groundUnderARoof("test_shadow_atlas", EGpuFormat::kRgba32Float, frame, pixels));
+    ASSERT_EQ(pixels.size(), static_cast<size_t>(kSize) * kSize * sizeof(glm::vec4));
+    const auto at = [&](uint32_t x, uint32_t y) {
+        glm::vec4 value;
+        std::memcpy(&value, pixels.data() + (static_cast<size_t>(y) * kSize + x) * sizeof(value), sizeof(value));
+        return value;
+    };
+    const auto depthAt = [&](float height) {  // the sun shines straight down: the same everywhere at one height
+        const glm::vec4 clip = frame.shadowViews[0].viewProjection * glm::vec4{0.0f, height, 0.0f, 1.0f};
+        return clip.z / clip.w;
+    };
+    const glm::vec4 shadowed = at(16, 16);
+    EXPECT_NEAR(shadowed.r, depthAt(2.0f), 1e-4f);  // the roof
+    EXPECT_NEAR(shadowed.g, depthAt(0.0f), 1e-4f);  // the ground itself
+    EXPECT_LT(shadowed.r, shadowed.g - 1e-3f);
+    EXPECT_FLOAT_EQ(shadowed.b, 0.0f);
+    const glm::vec4 lit = at(48, 16);
+    EXPECT_FLOAT_EQ(lit.r, 1.0f);  // nothing drawn there
+    EXPECT_FLOAT_EQ(lit.b, 1.0f);
 }
 
 }  // namespace

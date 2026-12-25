@@ -141,6 +141,8 @@ private:
     void addShadowView(const LightingView_t& view, const LightingSettings_t& settings, const ShadowPlan_t& plan,
                        const LightSource_t& light, uint32_t index, const ShadowRect_t& rect, uint32_t atlasSize, LightingFrame_t& frame);
 
+    void fillSun(LightingFrame_t& frame) const;
+
     // --- lighting_clusters.cpp
     void buildClusters(const LightingView_t& view, const std::vector<LightCandidate_t>& local, LightingFrame_t& frame);
 

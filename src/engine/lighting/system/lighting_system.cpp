@@ -225,6 +225,7 @@ void CLighting::prepare(const LightingView_t& view, LightingFrame_t& frame) {
 
     planShadows(view, settings, directional, local, frame);
     fillLights(directional, local, frame);
+    fillSun(frame);
     buildClusters(view, local, frame);
     fillUniforms(view, viewProjection, settings, directional.size(), local.size(), frame);
 

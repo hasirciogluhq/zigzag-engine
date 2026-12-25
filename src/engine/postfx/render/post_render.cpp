@@ -9,6 +9,8 @@
 #include <span>
 #include <utility>
 
+#include <glm/matrix.hpp>
+
 namespace zigzag {
 
 namespace {
@@ -22,6 +24,21 @@ struct FrameUniforms_t {
     glm::vec4 source{0.0f};
     glm::vec4 time{0.0f};
     glm::vec4 camera{0.0f};
+};
+
+constexpr uint32_t kSunUniformSlot = 2;
+constexpr uint32_t kSunAtlasSlot = 2 + kPostMaxTextures;
+
+// b2 space3 of postfx_sun.hlsli.
+struct SunUniforms_t {
+    glm::mat4 inverseViewProjection{1.0f};
+    glm::mat4 view{1.0f};
+    std::array<glm::mat4, kSunMaxCascades> matrices{};
+    std::array<glm::vec4, kSunMaxCascades> rects{};
+    glm::vec4 splits{0.0f};
+    glm::vec4 bias{0.0f};
+    glm::vec4 direction{0.0f};
+    glm::vec4 color{0.0f};
 };
 
 glm::vec4 sizeVector(const PostImage_t& image) {
@@ -325,7 +342,8 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
                .hasDepth = desc.depth.valid() && m_graphics->textureInfo(desc.depth).width > 0,
                .time = desc.time,
                .quality = quality(),
-               .camera = desc.camera};
+               .camera = desc.camera,
+               .desc = &desc};
 
     std::vector<const PostSetting_t*> active;
     if (const PostStack_t* stack = findStack(desc.stack)) {
@@ -358,6 +376,7 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
         source = target;
     }
     m_graphics->popDebugGroup();
+    m_frame.desc = nullptr;
     trimTargets();
 }
 
@@ -404,7 +423,7 @@ void CPostFx::runEffect(const PostSetting_t& setting, const PostImage_t& source,
         params[effect.uniformCount].x = fxaaSteps(m_frame.quality);
     }
     draw({.shader = &effect.shaders[0], .source = source, .target = target, .textures = textures, .params = &params,
-          .name = effect.name.c_str()});
+          .name = effect.name.c_str(), .sunShadow = effect.sunShadow});
 }
 
 void CPostFx::runBloom(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target) {
@@ -466,6 +485,24 @@ void CPostFx::runDof(const PostEffect_t& effect, const PostParams_t& params, con
     release(blurred);
 }
 
+void CPostFx::bindSun() {
+    const PostRenderDesc_t& desc = *m_frame.desc;
+    const SunShadow_t& sun = desc.sun;
+    const bool shadowed = sun.present && sun.cascadeCount > 0 && m_graphics->textureInfo(sun.atlas).width > 0;
+    const SunUniforms_t uniforms{
+        .inverseViewProjection = glm::inverse(desc.projection * desc.view),
+        .view = desc.view,
+        .matrices = sun.matrices,
+        .rects = sun.rects,
+        .splits = sun.splits,
+        .bias = sun.depthBias,
+        .direction = glm::vec4{sun.direction, shadowed ? static_cast<float>(sun.cascadeCount) : 0.0f},
+        .color = glm::vec4{sun.present ? sun.color : glm::vec3{0.0f}, 1.0f / static_cast<float>(std::max(sun.atlasSize, 1u))},
+    };
+    m_graphics->setUniforms(EShaderStage::kFragment, kSunUniformSlot, uniforms);
+    m_graphics->bindTexture(EShaderStage::kFragment, kSunAtlasSlot, shadowed ? sun.atlas : m_white, m_pointSampler);
+}
+
 void CPostFx::draw(const PostPass_t& pass) {
     const GpuPipelineHandle_t pipeline = pipelineFor(pass.shader->gpu, pass.target.format, pass.blend);
     if (!pipeline.valid()) {
@@ -498,6 +535,9 @@ void CPostFx::draw(const PostPass_t& pass) {
             }
             m_graphics->bindTexture(EShaderStage::kFragment, slot, texture, m_linearSampler);
         }
+    }
+    if (pass.sunShadow) {
+        bindSun();
     }
     m_graphics->draw(3, 1, 0);
     m_graphics->endRenderPass();
