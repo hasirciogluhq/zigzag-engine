@@ -88,6 +88,7 @@ public:
     void endComputePass() override {}
     void bindComputePipeline(GpuComputePipelineHandle_t) override {}
     void dispatch(uint32_t, uint32_t, uint32_t) override {}
+    std::span<const GpuPassTime_t> gpuTimes() const override { return {}; }
 
 private:
     GpuStats_t m_stats;

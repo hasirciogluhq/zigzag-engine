@@ -2,6 +2,7 @@
 
 #include "engine/interface/i_log.hpp"
 #include "engine/interface/i_profiler.hpp"
+#include "engine/interface/i_vars.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -13,6 +14,8 @@
 
 namespace zigzag {
 namespace {
+
+constexpr char kVarGpuTimes[] = "graphics_gpu_times";
 
 // ---------------------------------------------------------------------------
 // Conversions
@@ -415,6 +418,7 @@ bool CSdlGpuDevice::initialize(const GraphicsDesc_t& desc) {
         }
         m_caps.swapchainFormat = fromSdl(SDL_GetGPUSwapchainTextureFormat(m_device, m_window));
     }
+    bindVars(desc.vars);
     m_lastError.clear();
     ZIGZAG_LOG_INFO("graphics", "{} ({})", m_backendName, m_window != nullptr ? "window" : "off-screen");
     return true;
@@ -452,11 +456,11 @@ void CSdlGpuDevice::shutdown() {
     if (m_device == nullptr) {
         return;
     }
-    if (m_commands != nullptr) {
-        endOpenPass();
-        SDL_SubmitGPUCommandBuffer(m_commands);
-        m_commands = nullptr;
+    submitCommands();
+    if (m_presentCommands != nullptr) {
+        present();
     }
+    bindVars(nullptr);
     SDL_WaitForGPUIdle(m_device);
     releasePending();
     m_computePipelines.drain([this](SdlComputePipeline_t& item) { SDL_ReleaseGPUComputePipeline(m_device, item.pipeline); });
@@ -473,6 +477,9 @@ void CSdlGpuDevice::shutdown() {
         }
     });
     m_buffers.drain([this](SdlBuffer_t& item) { SDL_ReleaseGPUBuffer(m_device, item.buffer); });
+    if (m_standIn != nullptr) {
+        SDL_ReleaseGPUTexture(m_device, std::exchange(m_standIn, nullptr));
+    }
     if (m_window != nullptr) {
         SDL_ReleaseWindowFromGPUDevice(m_device, m_window);
     }
@@ -482,6 +489,10 @@ void CSdlGpuDevice::shutdown() {
     m_window = nullptr;
     m_frameActive = false;
     m_passDebugGroup = false;
+    m_measuring = false;
+    m_measuredGroups = 0;
+    m_newTimes.clear();
+    m_times.clear();
     m_swapchainHandle = {};
     m_pipelineBound = false;
     m_uniforms = {};
@@ -519,6 +530,7 @@ const GpuStats_t& CSdlGpuDevice::stats() const {
 
 SDL_GPUCommandBuffer* CSdlGpuDevice::commands() {
     if (m_commands == nullptr && m_device != nullptr) {
+        applyMeasuring();
         m_commands = SDL_AcquireGPUCommandBuffer(m_device);
         if (m_commands == nullptr) {
             fail(std::string{"could not acquire a command buffer: "} + SDL_GetError());
@@ -540,14 +552,106 @@ SDL_GPUCommandBuffer* CSdlGpuDevice::copyCommands(const char* what) {
 }
 
 void CSdlGpuDevice::submitCommands() {
-    if (m_commands == nullptr) {
-        releasePending();
+    endOpenPass();
+    if (m_measuring) {
+        sendCopies();
+        if (!m_newTimes.empty()) {
+            m_times = std::exchange(m_newTimes, {});
+        }
+    }
+    if (m_commands != nullptr) {
+        SDL_SubmitGPUCommandBuffer(std::exchange(m_commands, nullptr));
+        ++m_stats.commandBuffers;
+    }
+    releasePending();
+}
+
+// ---------------------------------------------------------------------------
+// GPU times. SDL_GPU has no timestamps, so a pass is timed from outside: sent alone, waited for.
+// ---------------------------------------------------------------------------
+
+void CSdlGpuDevice::bindVars(IVars* vars) {
+    if (m_vars != nullptr) {
+        m_vars->removeOnChange(&CSdlGpuDevice::onVarChange, this);
+    }
+    m_vars = vars;
+    m_measuringWanted = false;
+    if (vars == nullptr) {
         return;
     }
-    endOpenPass();
-    SDL_SubmitGPUCommandBuffer(m_commands);
-    m_commands = nullptr;
+    vars->define({.name = kVarGpuTimes, .description = "time every GPU pass by sending it alone and waiting; very slow", .defaultValue = false});
+    vars->onChange(kVarGpuTimes, &CSdlGpuDevice::onVarChange, this);
+    m_measuringWanted = vars->getBool(kVarGpuTimes);
+}
+
+void CSdlGpuDevice::onVarChange(const VarChange_t& change, void* user) {
+    static_cast<CSdlGpuDevice*>(user)->m_measuringWanted = std::get<bool>(*change.value);
+}
+
+// Called while nothing is recorded. An open frame or debug group ends the way it began.
+void CSdlGpuDevice::applyMeasuring() {
+    if (m_measuring == m_measuringWanted || m_frameActive || m_measuredGroups > 0) {
+        return;
+    }
+    m_measuring = m_measuringWanted;
+    m_newTimes.clear();
+    m_times.clear();
+}
+
+void CSdlGpuDevice::sendMeasured(std::string name, EGpuPassKind kind) {
+    SDL_WaitForGPUIdle(m_device);  // otherwise work sent before would count too
+    const uint64_t start = SDL_GetTicksNS();
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(std::exchange(m_commands, nullptr));
+    const bool done = fence != nullptr && SDL_WaitForGPUFences(m_device, true, &fence, 1);
+    const uint64_t end = SDL_GetTicksNS();
+    ++m_stats.commandBuffers;
+    if (fence != nullptr) {
+        SDL_ReleaseGPUFence(m_device, fence);
+    }
+    if (done) {
+        m_newTimes.push_back({.name = std::move(name), .kind = kind, .upperBoundMs = static_cast<float>(end - start) / 1.0e6f});
+    } else {
+        fail("graphics_gpu_times: could not wait for pass \"" + name + "\": " + SDL_GetError());
+    }
     releasePending();
+}
+
+void CSdlGpuDevice::sendCopies() {
+    if (m_measuring && m_commands != nullptr && m_pass == nullptr && m_computePass == nullptr) {
+        sendMeasured({}, EGpuPassKind::kCopy);
+    }
+}
+
+SDL_GPUTexture* CSdlGpuDevice::standInFor(uint32_t width, uint32_t height) {
+    if (m_standIn != nullptr && m_standInWidth == width && m_standInHeight == height) {
+        return m_standIn;
+    }
+    if (m_standIn != nullptr) {
+        SDL_ReleaseGPUTexture(m_device, m_standIn);
+    }
+    const SDL_GPUTextureCreateInfo info{.type = SDL_GPU_TEXTURETYPE_2D,
+                                        .format = SDL_GetGPUSwapchainTextureFormat(m_device, m_window),
+                                        .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                        .width = width,
+                                        .height = height,
+                                        .layer_count_or_depth = 1,
+                                        .num_levels = 1};
+    m_standIn = SDL_CreateGPUTexture(m_device, &info);
+    m_standInWidth = width;
+    m_standInHeight = height;
+    return m_standIn;
+}
+
+// Not timed: a frame that is not measured has no such copy.
+void CSdlGpuDevice::present() {
+    SDL_GPUBlitInfo info{};
+    info.source = {.texture = m_standIn, .w = m_standInWidth, .h = m_standInHeight};
+    info.destination = {.texture = std::exchange(m_swapchainImage, nullptr), .w = m_standInWidth, .h = m_standInHeight};
+    info.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    info.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(m_presentCommands, &info);
+    SDL_SubmitGPUCommandBuffer(std::exchange(m_presentCommands, nullptr));
+    ++m_stats.commandBuffers;
 }
 
 void CSdlGpuDevice::releaseNow(const SdlPendingRelease_t& item) {
@@ -613,6 +717,7 @@ GpuBufferHandle_t CSdlGpuDevice::createBuffer(const GpuBufferDesc_t& desc, std::
         const bool ok = upload != nullptr && recordBufferUpload(m_device, upload, buffer, 0, initialData, false);
         if (upload != nullptr) {
             SDL_SubmitGPUCommandBuffer(upload);
+            ++m_stats.commandBuffers;
         }
         if (!ok) {
             SDL_ReleaseGPUBuffer(m_device, buffer);
@@ -676,6 +781,7 @@ GpuTextureHandle_t CSdlGpuDevice::createTexture(const GpuTextureDesc_t& desc, st
         }
         if (upload != nullptr) {
             SDL_SubmitGPUCommandBuffer(upload);
+            ++m_stats.commandBuffers;
         }
         if (!ok) {
             SDL_ReleaseGPUTexture(m_device, texture);
@@ -868,20 +974,32 @@ std::optional<GpuFrame_t> CSdlGpuDevice::beginFrame() {
     m_stats.uploadedBytes = 0;
     m_stats.computePasses = 0;
     m_stats.dispatches = 0;
+    m_stats.commandBuffers = 0;
     if (m_window == nullptr) {
         submitCommands();  // off-screen: no swapchain, what was recorded still runs
         return std::nullopt;
     }
+    endOpenPass();
+    sendCopies();
     if (commands() == nullptr) {
         return std::nullopt;
     }
-    endOpenPass();
     Uint32 width = 0;
     Uint32 height = 0;
     SDL_GPUTexture* swapchain = nullptr;
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(m_commands, m_window, &swapchain, &width, &height) || swapchain == nullptr) {
         submitCommands();  // the window may be minimized; what was recorded still runs
         return std::nullopt;
+    }
+    if (m_measuring) {
+        m_swapchainImage = swapchain;
+        m_presentCommands = std::exchange(m_commands, nullptr);
+        swapchain = standInFor(width, height);
+        if (swapchain == nullptr) {
+            fail(std::string{"graphics_gpu_times: no texture to draw the frame into: "} + SDL_GetError());
+            SDL_SubmitGPUCommandBuffer(std::exchange(m_presentCommands, nullptr));
+            return std::nullopt;
+        }
     }
     const GpuTextureInfo_t info{.width = width, .height = height, .layers = 1, .mipLevels = 1, .format = m_caps.swapchainFormat, .depth = 1};
     m_swapchainHandle = m_textures.create({.texture = swapchain, .info = info, .external = true});
@@ -905,6 +1023,9 @@ void CSdlGpuDevice::endFrame() {
     ZIGZAG_PROFILE_COUNTER("gpu draw calls", m_stats.drawCalls);
     ZIGZAG_PROFILE_COUNTER("gpu uploaded bytes", m_stats.uploadedBytes);
     submitCommands();
+    if (m_presentCommands != nullptr) {
+        present();
+    }
     (void)m_textures.destroy(std::exchange(m_swapchainHandle, GpuTextureHandle_t{}));
     m_frameActive = false;
 }
@@ -950,11 +1071,10 @@ void CSdlGpuDevice::beginRenderPass(const GpuRenderPassDesc_t& pass) {
         fail("beginRenderPass: a compute pass is open, call endComputePass() first");
         return;
     }
+    endRenderPass();
+    sendCopies();
     if (commands() == nullptr) {
         return;
-    }
-    if (m_pass != nullptr) {
-        endRenderPass();
     }
 
     std::array<SDL_GPUColorTargetInfo, kGpuMaxColorTargets> colors{};
@@ -994,6 +1114,9 @@ void CSdlGpuDevice::beginRenderPass(const GpuRenderPassDesc_t& pass) {
     if (m_passDebugGroup) {
         SDL_PushGPUDebugGroup(m_commands, pass.debugName);
     }
+    if (m_measuring) {
+        m_passName = m_passDebugGroup ? pass.debugName : "";
+    }
     m_pass = SDL_BeginGPURenderPass(m_commands, colorCount > 0 ? colors.data() : nullptr, colorCount, hasDepth ? &depth : nullptr);
     m_pipelineBound = false;
     ++m_stats.renderPasses;
@@ -1015,6 +1138,9 @@ void CSdlGpuDevice::endRenderPass() {
     if (m_passDebugGroup) {
         SDL_PopGPUDebugGroup(m_commands);
         m_passDebugGroup = false;
+    }
+    if (m_measuring) {
+        sendMeasured(std::move(m_passName), EGpuPassKind::kRender);
     }
 }
 
@@ -1278,6 +1404,7 @@ void CSdlGpuDevice::beginComputePass(const GpuComputePassDesc_t& pass) {
         }
         buffers[i].buffer = record->buffer;
     }
+    sendCopies();
     SDL_GPUCommandBuffer* target = copyCommands("beginComputePass");
     if (target == nullptr) {
         return;
@@ -1285,6 +1412,9 @@ void CSdlGpuDevice::beginComputePass(const GpuComputePassDesc_t& pass) {
     m_passDebugGroup = !name.empty();
     if (m_passDebugGroup) {
         SDL_PushGPUDebugGroup(target, pass.debugName);
+    }
+    if (m_measuring) {
+        m_passName = name;
     }
     m_computePass = SDL_BeginGPUComputePass(target, textures.data(), pass.textureCount, buffers.data(), pass.bufferCount);
     for (uint32_t i = 0; i < kGpuMaxWriteTextures; ++i) {
@@ -1311,6 +1441,9 @@ void CSdlGpuDevice::endComputePass() {
     if (m_passDebugGroup) {
         SDL_PopGPUDebugGroup(m_commands);
         m_passDebugGroup = false;
+    }
+    if (m_measuring) {
+        sendMeasured(std::move(m_passName), EGpuPassKind::kCompute);
     }
 }
 
@@ -1542,13 +1675,25 @@ void CSdlGpuDevice::generateMips(GpuTextureHandle_t texture) {
     }
 }
 
+// A group must end in the command buffer it began in, so measuring leaves groups out.
 void CSdlGpuDevice::pushDebugGroup(const char* name) {
+    if (m_commands == nullptr) {
+        applyMeasuring();
+    }
+    if (m_measuring) {
+        ++m_measuredGroups;
+        return;
+    }
     if (SDL_GPUCommandBuffer* target = commands()) {
         SDL_PushGPUDebugGroup(target, name);
     }
 }
 
 void CSdlGpuDevice::popDebugGroup() {
+    if (m_measuring) {
+        m_measuredGroups -= m_measuredGroups > 0 ? 1 : 0;
+        return;
+    }
     if (SDL_GPUCommandBuffer* target = commands()) {
         SDL_PopGPUDebugGroup(target);
     }
@@ -1568,6 +1713,9 @@ std::vector<std::byte> CSdlGpuDevice::readTexture(const GpuTextureRegion_t& regi
     if (m_frameActive) {
         fail("readTexture: a frame is open");
         return {};
+    }
+    if (m_measuring && m_pass == nullptr && m_computePass == nullptr) {
+        submitCommands();  // so that the copies before it are timed without the read back
     }
     SDL_GPUCommandBuffer* target = copyCommands("readTexture");
     if (target == nullptr) {
@@ -1595,6 +1743,7 @@ std::vector<std::byte> CSdlGpuDevice::readTexture(const GpuTextureRegion_t& regi
     SDL_EndGPUCopyPass(pass);
     m_commands = nullptr;  // finishDownload submits it
     std::vector<std::byte> pixels = finishDownload(m_device, target, transfer, bytes);
+    ++m_stats.commandBuffers;
     releasePending();
     if (pixels.empty()) {
         fail(std::string{"readTexture: download failed: "} + SDL_GetError());
@@ -1612,6 +1761,9 @@ std::vector<std::byte> CSdlGpuDevice::readBuffer(GpuBufferHandle_t buffer, uint3
         fail("readBuffer: a frame is open");
         return {};
     }
+    if (m_measuring && m_pass == nullptr && m_computePass == nullptr) {
+        submitCommands();  // so that the copies before it are timed without the read back
+    }
     SDL_GPUCommandBuffer* target = copyCommands("readBuffer");
     if (target == nullptr) {
         return {};
@@ -1628,6 +1780,7 @@ std::vector<std::byte> CSdlGpuDevice::readBuffer(GpuBufferHandle_t buffer, uint3
     SDL_EndGPUCopyPass(pass);
     m_commands = nullptr;  // finishDownload submits it
     std::vector<std::byte> bytes = finishDownload(m_device, target, transfer, sizeBytes);
+    ++m_stats.commandBuffers;
     releasePending();
     if (bytes.empty()) {
         fail(std::string{"readBuffer: download failed: "} + SDL_GetError());

@@ -43,7 +43,8 @@ template <typename Interface, typename Desc>
         }
         d.platform = platform;
     }
-    const GraphicsDesc_t graphics{.window = d.platform != nullptr ? d.platform->nativeWindow() : nullptr, .vsync = desc.vsync};
+    const GraphicsDesc_t graphics{.window = d.platform != nullptr ? d.platform->nativeWindow() : nullptr, .vsync = desc.vsync,
+                                  .vars = desc.vars};
     if (const Result_t started = startModule(host, "graphics", kGraphicsInterface, graphics, d.graphics); !started) {
         return started;
     }
