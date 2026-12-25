@@ -125,6 +125,12 @@ public:
     // Something the shader declares is not bound, or the pass also writes it: lastError() and nothing runs.
     virtual void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) = 0;
 
+    // --- GPU times, for finding out what a pass costs. Off unless the variable graphics_gpu_times is 1
+    // (GraphicsDesc_t::vars); then every pass is sent alone and waited for, so the frame rate means nothing. ---
+    // The passes of the last endFrame, submit or read back that sent any, in order. Empty while off. Each time is an
+    // upper bound: compare two versions of a pass, do not add them up to a frame. Valid until the next of those calls.
+    [[nodiscard]] virtual std::span<const GpuPassTime_t> gpuTimes() const = 0;
+
     [[nodiscard]] std::vector<std::byte> readTexture(GpuTextureHandle_t texture) { return readTexture(GpuTextureRegion_t{.texture = texture}); }
 };
 

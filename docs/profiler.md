@@ -57,7 +57,7 @@ A thread's buffer (about 260 KB) is made at its first scope and kept until the p
 | `render` | `render frame` > `render lights`, `render cull`, `render materials`, `render batches`, `render view` > `render shadow pass`, `render post effects` | `render draw calls`, `render triangles` |
 | `render2d`, `draw2d` | `render2d frame`, `draw2d flush` | |
 
-**CPU time only.** `IGraphics` has no timestamp queries (SDL_GPU offers none), so there are no GPU timings; the render scopes are the time spent recording commands. Jolt is one scope: its own external profile hook needs a Jolt built with `JPH_EXTERNAL_PROFILE`, which the package is not.
+**CPU time only.** The render scopes are the time spent recording commands. SDL_GPU offers no timestamp queries; what a pass costs the GPU is measured another way, with `graphics_gpu_times 1` ([graphics.md](graphics.md), "GPU times"). While that is on, the CPU waits for every pass, so the scopes and frame times here mean nothing. Jolt is one scope: its own external profile hook needs a Jolt built with `JPH_EXTERNAL_PROFILE`, which the package is not.
 
 ## Results
 
