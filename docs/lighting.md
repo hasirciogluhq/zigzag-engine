@@ -2,7 +2,7 @@
 
 Lights and shadows for the 3D renderer: the light set, light culling into clusters, the shadow views the renderer must draw and the shadow atlas they go into, the environment (ambient, sky, fog, reflection probe data) and the GPU data lit shaders read. Lighting **never draws a mesh**: it tells the renderer what to draw and what to bind.
 
-Interface: `src/engine/interface/i_lighting.hpp`. Implementation: `src/engine/lighting/` (`module.cpp`, `lighting_math.hpp`). Shader side: `assets/shaders/lighting.hlsli`. Tests: `src/tests/e2e/lighting_test.cpp`.
+Interface: `src/engine/interface/i_lighting.hpp`. Implementation: `src/engine/lighting/` (`system/`: the class, its shadow views and clusters; `math/lighting_math.hpp`). Shader side: `assets/shaders/lighting.hlsli`. Tests: `src/tests/e2e/lighting_test.cpp`.
 
 ## Wiring
 
@@ -70,7 +70,7 @@ Included in the fragment stage of lit shaders (it guards itself and declares fra
 | `t8 / s8 space2` | shadow atlas + comparison sampler | kTexture, slot 8 |
 | `t9, t10, t11 space2` | lights, cluster ranges, light index list (storage buffers) | kStorageBuffer, slots 0, 1, 2 |
 
-t9 is reserved for an environment texture (not used yet) and t10..t15 are lighting's. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register (t8 today); when an environment texture arrives they move to t10..t12 inside `lighting.hlsli` only. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `module.cpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
+t9 is reserved for an environment texture (not used yet) and t10..t15 are lighting's. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register (t8 today); when an environment texture arrives they move to t10..t12 inside `lighting.hlsli` only. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `system/lighting_system.hpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
 
 Functions (stable):
 

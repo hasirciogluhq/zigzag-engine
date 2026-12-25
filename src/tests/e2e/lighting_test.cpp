@@ -6,7 +6,7 @@
 #include "engine/interface/i_shaders.hpp"
 #include "engine/interface/i_threads.hpp"
 #include "engine/interface/i_vars.hpp"
-#include "engine/lighting/lighting_math.hpp"
+#include "engine/lighting/math/lighting_math.hpp"
 #include "tests/e2e/modules.hpp"
 
 #include <gtest/gtest.h>

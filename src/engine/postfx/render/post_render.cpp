@@ -1,7 +1,7 @@
 #include "engine/interface/gpu_shader.hpp"
 #include "engine/interface/i_log.hpp"
 #include "engine/interface/i_vars.hpp"
-#include "engine/postfx/post_fx.hpp"
+#include "engine/postfx/system/post_fx.hpp"
 
 #include <algorithm>
 #include <array>

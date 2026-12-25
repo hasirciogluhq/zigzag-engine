@@ -1,5 +1,5 @@
 // postfx.dll: one-pass colour effects. Parameter order (postParams[n]) matches the effect tables in
-// src/engine/postfx/post_fx.cpp.
+// src/engine/postfx/system/post_fx.cpp.
 #include "postfx_common.hlsli"
 
 #ifdef ZIGZAG_FRAGMENT

@@ -1,5 +1,5 @@
 // postfx.dll: the 2D-oriented effects (pixelate, palette, CRT, outline). Parameter order (postParams[n]) matches the
-// effect tables in src/engine/postfx/post_fx.cpp.
+// effect tables in src/engine/postfx/system/post_fx.cpp.
 #include "postfx_common.hlsli"
 
 #ifdef ZIGZAG_FRAGMENT

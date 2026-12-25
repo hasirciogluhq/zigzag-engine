@@ -174,7 +174,7 @@ float3 lightingLocal(LightingLight_t light, float3 position, float3 normal, floa
 }
 
 #ifndef ZIGZAG_LIGHTING_UNIFORM_LIGHTS
-// The cluster of a world position (same maths as lighting::clusterIndex in src/engine/lighting/lighting_math.hpp).
+// The cluster of a world position (same maths as lighting::clusterIndex in src/engine/lighting/math/lighting_math.hpp).
 uint lightingClusterIndex(float3 position) {
     float4 clip = mul(lightingViewProjection, float4(position, 1.0));
     float2 ndc = clip.xy / max(clip.w, 1e-6);
