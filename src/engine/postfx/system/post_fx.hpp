@@ -5,6 +5,7 @@
 #include "engine/interface/i_shaders.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -14,6 +15,9 @@
 #include <glm/vec2.hpp>
 
 namespace zigzag {
+
+inline constexpr uint32_t kPostSunAtlasSlot = 2 + kPostMaxTextures;
+inline constexpr uint32_t kPostPassImageSlot = kPostSunAtlasSlot + 1;  // the pre-pass images, then the reads
 
 // How an effect is drawn: one pass, or one of the built-in pass chains.
 enum class EPostPasses : uint8_t { kSingle, kBloom, kDof };
@@ -25,7 +29,16 @@ struct PostShader_t {
     GpuShaderHandle_t gpu;
     uint32_t version = 0;       // the IShaders version `gpu` was made from
     uint32_t samplerCount = 0;  // texture slots to bind
+    uint32_t blockBytes = 0;    // size of the uniform block at b1
     std::string error;          // the last failure already reported
+};
+
+// An image an effect reads from another one.
+struct PostRead_t {
+    std::string image;
+    float value = 1.0f;
+    GpuTextureHandle_t fallback;  // 1x1, every channel `value`
+    bool reported = false;        // a publisher that is missing or runs too late is reported once
 };
 
 struct PostEffect_t {
@@ -42,6 +55,9 @@ struct PostEffect_t {
     bool sunShadow = false;
     bool viewMatrices = false;
     std::vector<PostPassDesc_t> prePasses;
+    std::vector<uint32_t> images;  // PostEffectDesc_t::images
+    std::vector<PostRead_t> reads;
+    bool imagesOnly = false;  // entries[0] and shaders[0] are unused
 };
 
 struct PostSetting_t {
@@ -76,6 +92,7 @@ struct PostTarget_t {
     GpuTextureHandle_t texture;
     uint32_t width = 0;
     uint32_t height = 0;
+    EGpuFormat format = EGpuFormat::kUndefined;
     bool inUse = false;
     uint64_t lastUse = 0;  // render count
 };
@@ -95,6 +112,12 @@ struct PostImage_t {
     EGpuFormat format = EGpuFormat::kUndefined;
     bool encode = false;  // writes into it are sRGB-encoded
     bool pooled = false;  // an intermediate target (released after use)
+};
+
+// An image kept for the effects that run later in this render().
+struct PostPublished_t {
+    std::string_view name;  // PostPassDesc_t::publish
+    PostImage_t image;
 };
 
 using PostParams_t = std::array<glm::vec4, kPostMaxParams + 1>;
@@ -121,7 +144,8 @@ struct PostPass_t {
     const char* name = "postfx";
     bool sunShadow = false;     // bind postfx_sun.hlsli's block and atlas
     bool viewMatrices = false;  // bind postfx_view.hlsli's block
-    std::span<const PostImage_t> passImages;  // of the pre-passes that ran, postfx_passes.hlsli
+    std::span<const PostImage_t> images;  // t7 on: postfx_passes.hlsli, then postfx_inputs.hlsli
+    std::span<const std::byte> block;     // b1 in place of `params` (PostPassDesc_t::setup)
 };
 
 // Interface: IPostFx (PostFx001). The CPU side (effects, stacks, volumes) is in post_fx.cpp, the GPU side (shaders,
@@ -170,6 +194,8 @@ private:
     [[nodiscard]] PostVolume_t* findVolume(PostVolumeId_t volume);
     [[nodiscard]] int32_t findEffect(std::string_view name) const;
     [[nodiscard]] int32_t findParam(uint32_t effect, std::string_view name) const;
+    [[nodiscard]] std::string passFault(const PostEffectDesc_t& desc) const;
+    [[nodiscard]] std::string cycleFault(const PostEffectDesc_t& desc) const;
     bool setValue(PostStackId_t stack, std::string_view effect, std::string_view name, const PostValue_t& value,
                   EPostParamType type);
     void fail(std::string message);
@@ -177,20 +203,31 @@ private:
     // --- GPU side (post_render.cpp)
     bool createResources();
     void releaseResources();
-    void loadShader(PostShader_t& shader, const std::string& file, const std::string& entry, EShaderKind kind);
+    void loadShader(PostShader_t& shader, const std::string& file, const std::string& entry, EShaderKind kind,
+                    std::vector<ShaderDefine_t> defines = {});
+    [[nodiscard]] bool createFallbacks(PostEffect_t& effect);
     void refreshShader(PostShader_t& shader);
     [[nodiscard]] bool shaderReady(const PostShader_t& shader) const;
+    [[nodiscard]] bool shadersReady(const PostEffect_t& effect) const;
     [[nodiscard]] bool builtinsReady() const;
     [[nodiscard]] bool effectRuns(const PostSetting_t& setting, const PostFrameInfo_t& frame) const;
+    [[nodiscard]] bool readBy(std::span<const PostSetting_t* const> effects, std::string_view image) const;
+    void reportUnserved(std::span<const PostSetting_t* const> active);
+    void dropUnread(std::vector<const PostSetting_t*>& active) const;
     [[nodiscard]] GpuPipelineHandle_t pipelineFor(GpuShaderHandle_t fragment, EGpuFormat format, EGpuBlend blend);
     void dropPipelines(GpuShaderHandle_t fragment);
-    [[nodiscard]] PostImage_t acquire(uint32_t width, uint32_t height);
+    [[nodiscard]] PostImage_t acquire(uint32_t width, uint32_t height, EGpuFormat format = EGpuFormat::kRgba16Float);
     void release(const PostImage_t& image);
     void trimTargets();
     [[nodiscard]] bool outputFor(const PostRenderDesc_t& desc, PostImage_t& output) const;
     void copy(const PostImage_t& input, const PostImage_t& output);
-    void runEffect(const PostSetting_t& setting, const PostImage_t& source, const PostImage_t& target);
-    void runPasses(const PostEffect_t& effect, PostPass_t last);
+    void runEffect(const PostSetting_t& setting, std::span<const PostSetting_t* const> later, const PostImage_t& source,
+                   const PostImage_t& target);
+    void runPasses(const PostEffect_t& effect, std::span<const PostSetting_t* const> later, PostPass_t last);
+    [[nodiscard]] std::vector<PostImage_t> readImages(const PostEffect_t& effect) const;
+    void publish(std::string_view name, const PostImage_t& image);
+    [[nodiscard]] uint32_t setupPass(const PostEffect_t& effect, const PostPassDesc_t& desc, const PostPass_t& pass,
+                                     glm::uvec2 size, std::span<std::byte> block);
     void runBloom(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void runDof(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void draw(const PostPass_t& pass);
@@ -219,6 +256,7 @@ private:
     GpuTextureHandle_t m_white;
     std::vector<PostPipeline_t> m_pipelines;
     std::vector<PostTarget_t> m_targets;
+    std::vector<PostPublished_t> m_published;  // of the render() in progress
     uint64_t m_renderCount = 0;
     PostFrameInfo_t m_frame;  // of the render() in progress
     PostFxStats_t m_stats;

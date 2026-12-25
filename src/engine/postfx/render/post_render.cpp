@@ -7,9 +7,11 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <format>
 #include <span>
 #include <utility>
 
+#include <glm/gtc/packing.hpp>
 #include <glm/matrix.hpp>
 
 namespace zigzag {
@@ -28,9 +30,12 @@ struct FrameUniforms_t {
 };
 
 constexpr uint32_t kSunUniformSlot = 2;
-constexpr uint32_t kSunAtlasSlot = 2 + kPostMaxTextures;
 constexpr uint32_t kViewUniformSlot = 3;
-constexpr uint32_t kPassImageSlot = kSunAtlasSlot + 1;
+
+// Not every device can filter these.
+bool isFloat32Format(EGpuFormat format) {
+    return format == EGpuFormat::kR32Float || format == EGpuFormat::kRgba32Float;
+}
 
 // b2 space3 of postfx_sun.hlsli.
 struct SunUniforms_t {
@@ -117,6 +122,26 @@ bool CPostFx::createResources() {
     return true;
 }
 
+// The 1x1 images an effect sees in place of the images nobody published.
+bool CPostFx::createFallbacks(PostEffect_t& effect) {
+    for (PostRead_t& read : effect.reads) {
+        if (m_graphics == nullptr) {
+            continue;
+        }
+        const uint64_t pixel = glm::packHalf4x16(glm::vec4{read.value});
+        read.fallback = m_graphics->createTexture(
+            {.width = 1, .height = 1, .format = EGpuFormat::kRgba16Float, .debugName = "postfx fallback"}, std::as_bytes(std::span{&pixel, 1}));
+        if (!read.fallback.valid()) {
+            fail("registerEffect '" + effect.name + "': the fallback of '" + read.image + "' failed: " + m_graphics->lastError());
+            for (const PostRead_t& made : effect.reads) {
+                m_graphics->destroy(made.fallback);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 void CPostFx::releaseResources() {
     if (m_graphics != nullptr) {
         for (const PostPipeline_t& pipeline : m_pipelines) {
@@ -128,6 +153,9 @@ void CPostFx::releaseResources() {
         for (const PostEffect_t& effect : m_effects) {
             for (const PostShader_t& shader : effect.shaders) {
                 m_graphics->destroy(shader.gpu);
+            }
+            for (const PostRead_t& read : effect.reads) {
+                m_graphics->destroy(read.fallback);
             }
         }
         m_graphics->destroy(m_vertex.gpu);
@@ -153,11 +181,12 @@ void CPostFx::releaseResources() {
 
 // --- shaders ----------------------------------------------------------------
 
-void CPostFx::loadShader(PostShader_t& shader, const std::string& file, const std::string& entry, EShaderKind kind) {
+void CPostFx::loadShader(PostShader_t& shader, const std::string& file, const std::string& entry, EShaderKind kind,
+                         std::vector<ShaderDefine_t> defines) {
     shader = {};
     shader.kind = kind;
     if (m_shaders != nullptr) {
-        shader.id = m_shaders->load(file, {.kind = kind, .entry = entry});
+        shader.id = m_shaders->load(file, {.kind = kind, .entry = entry, .defines = std::move(defines)});
     }
 }
 
@@ -183,7 +212,14 @@ void CPostFx::refreshShader(PostShader_t& shader) {
         return;
     }
     const GpuShaderHandle_t old = std::exchange(shader.gpu, created);
-    shader.samplerCount = m_shaders->reflection(shader.id)->samplerCount();
+    const ShaderReflection_t& reflection = *m_shaders->reflection(shader.id);
+    shader.samplerCount = reflection.samplerCount();
+    shader.blockBytes = 0;
+    for (const ShaderUniformBlock_t& block : reflection.uniformBlocks) {
+        if (block.slot == 1) {
+            shader.blockBytes = block.size;
+        }
+    }
     if (shader.kind == EShaderKind::kVertex) {
         for (const PostPipeline_t& pipeline : m_pipelines) {
             m_graphics->destroy(pipeline.pipeline);
@@ -209,22 +245,23 @@ bool CPostFx::shaderReady(const PostShader_t& shader) const {
     return shader.gpu.valid();
 }
 
+bool CPostFx::shadersReady(const PostEffect_t& effect) const {
+    const std::span shaders = std::span{effect.shaders}.subspan(effect.imagesOnly ? 1 : 0);
+    return std::ranges::all_of(shaders, [this](const PostShader_t& s) { return shaderReady(s); });
+}
+
 bool CPostFx::builtinsReady() const {
     if (!shaderReady(m_vertex) || !shaderReady(m_copy)) {
         return false;
     }
-    return std::ranges::all_of(m_effects, [this](const PostEffect_t& effect) {
-        return effect.var.empty() || std::ranges::all_of(effect.shaders, [this](const PostShader_t& s) { return shaderReady(s); });
-    });
+    return std::ranges::all_of(m_effects, [this](const PostEffect_t& effect) { return effect.var.empty() || shadersReady(effect); });
 }
 
 bool CPostFx::ready() const {
     if (!builtinsReady()) {
         return false;
     }
-    return std::ranges::all_of(m_effects, [this](const PostEffect_t& effect) {
-        return std::ranges::all_of(effect.shaders, [this](const PostShader_t& s) { return shaderReady(s); });
-    });
+    return std::ranges::all_of(m_effects, [this](const PostEffect_t& effect) { return shadersReady(effect); });
 }
 
 // --- pipelines and targets --------------------------------------------------
@@ -255,10 +292,10 @@ void CPostFx::dropPipelines(GpuShaderHandle_t fragment) {
     });
 }
 
-PostImage_t CPostFx::acquire(uint32_t width, uint32_t height) {
-    PostImage_t image{.width = width, .height = height, .format = kIntermediateFormat, .pooled = true};
+PostImage_t CPostFx::acquire(uint32_t width, uint32_t height, EGpuFormat format) {
+    PostImage_t image{.width = width, .height = height, .format = format, .pooled = true};
     for (PostTarget_t& target : m_targets) {
-        if (!target.inUse && target.width == width && target.height == height) {
+        if (!target.inUse && target.width == width && target.height == height && target.format == format) {
             target.inUse = true;
             target.lastUse = m_renderCount;
             image.texture = target.texture;
@@ -267,7 +304,7 @@ PostImage_t CPostFx::acquire(uint32_t width, uint32_t height) {
     }
     image.texture = m_graphics->createTexture({.width = width,
                                                .height = height,
-                                               .format = kIntermediateFormat,
+                                               .format = format,
                                                .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled,
                                                .debugName = "postfx target"},
                                               {});
@@ -275,7 +312,8 @@ PostImage_t CPostFx::acquire(uint32_t width, uint32_t height) {
         fail(std::string{"target creation failed: "} + m_graphics->lastError());
         return image;
     }
-    m_targets.push_back({.texture = image.texture, .width = width, .height = height, .inUse = true, .lastUse = m_renderCount});
+    m_targets.push_back(
+        {.texture = image.texture, .width = width, .height = height, .format = format, .inUse = true, .lastUse = m_renderCount});
     return image;
 }
 
@@ -301,7 +339,7 @@ void CPostFx::trimTargets() {
     m_stats.targets = static_cast<uint32_t>(m_targets.size());
     m_stats.targetBytes = 0;
     for (const PostTarget_t& target : m_targets) {
-        m_stats.targetBytes += uint64_t{target.width} * target.height * bytesPerPixel(kIntermediateFormat);
+        m_stats.targetBytes += uint64_t{target.width} * target.height * bytesPerPixel(target.format);
     }
 }
 
@@ -335,7 +373,49 @@ bool CPostFx::effectRuns(const PostSetting_t& setting, const PostFrameInfo_t& fr
     if (!setting.enabled || !varOn(effect.var) || (effect.requiresDepth && !frame.hasDepth)) {
         return false;
     }
-    return std::ranges::all_of(effect.shaders, [this](const PostShader_t& s) { return shaderReady(s); });
+    return shadersReady(effect);
+}
+
+bool CPostFx::readBy(std::span<const PostSetting_t* const> effects, std::string_view image) const {
+    return !image.empty() && std::ranges::any_of(effects, [&](const PostSetting_t* setting) {
+        return std::ranges::contains(m_effects[setting->effect].reads, image, &PostRead_t::image);
+    });
+}
+
+// A publisher that is off is fine (the fallback). One that runs too late, or that nobody registered, is a mistake.
+void CPostFx::reportUnserved(std::span<const PostSetting_t* const> active) {
+    for (std::size_t i = 0; i < active.size(); ++i) {
+        PostEffect_t& effect = m_effects[active[i]->effect];
+        for (PostRead_t& read : effect.reads) {
+            const auto publishes = [&](const PostEffect_t& other) {
+                return std::ranges::contains(other.prePasses, read.image, &PostPassDesc_t::publish);
+            };
+            const auto first = std::ranges::find_if(active, [&](const PostSetting_t* other) { return publishes(m_effects[other->effect]); });
+            const bool late = first != active.end() && static_cast<std::size_t>(first - active.begin()) > i;
+            const bool unknown = first == active.end() && std::ranges::none_of(m_effects, publishes);
+            if (read.reported || (!late && !unknown)) {
+                continue;
+            }
+            read.reported = true;
+            fail(std::format("effect '{}' reads image '{}', {}: the fallback {} is used", effect.name, read.image,
+                             late ? "but '" + m_effects[(*first)->effect].name + "', which publishes it, runs after it (setOrder)"
+                                  : "which no registered effect publishes",
+                             read.value));
+        }
+    }
+}
+
+// An effect that only makes images needs a reader after it. From the back, so that a chain of them goes as a whole; the
+// last effect that stays always draws the picture.
+void CPostFx::dropUnread(std::vector<const PostSetting_t*>& active) const {
+    for (std::size_t i = active.size(); i-- > 0;) {
+        const PostEffect_t& effect = m_effects[active[i]->effect];
+        const std::span later = std::span<const PostSetting_t* const>{active}.subspan(i + 1);
+        if (effect.imagesOnly &&
+            std::ranges::none_of(effect.prePasses, [&](const PostPassDesc_t& pass) { return readBy(later, pass.publish); })) {
+            active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
 }
 
 void CPostFx::render(const PostRenderDesc_t& desc) {
@@ -374,6 +454,8 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
                     active.push_back(&setting);
                 }
             }
+            reportUnserved(active);
+            dropUnread(active);
         }
     }
 
@@ -384,17 +466,27 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
     }
     PostImage_t source = input;
     for (std::size_t i = 0; i < active.size(); ++i) {
+        const std::span later = std::span<const PostSetting_t* const>{active}.subspan(i + 1);
+        if (m_effects[active[i]->effect].imagesOnly) {
+            runEffect(*active[i], later, source, {});
+            ++m_stats.effects;
+            continue;
+        }
         const PostImage_t target = i + 1 == active.size() ? output : acquire(output.width, output.height);
         if (!target.texture.valid()) {
             copy(source, output);
             release(source);
             break;
         }
-        runEffect(*active[i], source, target);
+        runEffect(*active[i], later, source, target);
         ++m_stats.effects;
         release(source);
         source = target;
     }
+    for (const PostPublished_t& published : m_published) {
+        release(published.image);
+    }
+    m_published.clear();
     m_graphics->popDebugGroup();
     m_frame.desc = nullptr;
     trimTargets();
@@ -430,7 +522,8 @@ PostParams_t CPostFx::packParams(const PostEffect_t& effect, const PostSetting_t
     return params;
 }
 
-void CPostFx::runEffect(const PostSetting_t& setting, const PostImage_t& source, const PostImage_t& target) {
+void CPostFx::runEffect(const PostSetting_t& setting, std::span<const PostSetting_t* const> later, const PostImage_t& source,
+                        const PostImage_t& target) {
     const PostEffect_t& effect = m_effects[setting.effect];
     std::array<GpuTextureHandle_t, kPostMaxTextures> textures{};
     PostParams_t params = packParams(effect, setting, textures);
@@ -442,35 +535,111 @@ void CPostFx::runEffect(const PostSetting_t& setting, const PostImage_t& source,
     if (effect.name == kPostFxaa) {
         params[effect.uniformCount].x = fxaaSteps(m_frame.quality);
     }
-    runPasses(effect, {.shader = &effect.shaders[0], .source = source, .target = target, .textures = textures, .params = &params,
-                       .name = effect.name.c_str(), .sunShadow = effect.sunShadow, .viewMatrices = effect.viewMatrices});
+    runPasses(effect, later,
+              {.shader = &effect.shaders[0], .source = source, .target = target, .textures = textures, .params = &params,
+               .name = effect.name.c_str(), .sunShadow = effect.sunShadow, .viewMatrices = effect.viewMatrices});
 }
 
-// The effect's pre-passes, each into its own image, then its own pass `last` with all of them bound.
-void CPostFx::runPasses(const PostEffect_t& effect, PostPass_t last) {
+// The images the effect reads from others, in the order of its reads.
+std::vector<PostImage_t> CPostFx::readImages(const PostEffect_t& effect) const {
     std::vector<PostImage_t> images;
+    for (const PostRead_t& read : effect.reads) {
+        const auto found = std::ranges::find(m_published, std::string_view{read.image}, &PostPublished_t::name);
+        images.push_back(found != m_published.end()
+                             ? found->image
+                             : PostImage_t{.texture = read.fallback, .width = 1, .height = 1, .format = EGpuFormat::kRgba16Float});
+    }
+    return images;
+}
+
+// Keeps the image until the end of this render(), in place of an earlier one of the name.
+void CPostFx::publish(std::string_view name, const PostImage_t& image) {
+    const auto found = std::ranges::find(m_published, name, &PostPublished_t::name);
+    if (found == m_published.end()) {
+        m_published.push_back({.name = name, .image = image});
+        return;
+    }
+    release(found->image);
+    found->image = image;
+}
+
+// Lets the pass fill its own uniform block. Returns the bytes to bind; 0: the pass is skipped.
+uint32_t CPostFx::setupPass(const PostEffect_t& effect, const PostPassDesc_t& desc, const PostPass_t& pass, glm::uvec2 size,
+                            std::span<std::byte> block) {
+    std::vector<glm::uvec2> imageSizes;
+    for (const PostImage_t& image : pass.images) {
+        imageSizes.emplace_back(image.width, image.height);
+    }
+    const uint32_t used = desc.setup({.inputSize = {pass.source.width, pass.source.height},
+                                      .outputSize = size,
+                                      .quality = m_frame.quality,
+                                      .postfx = this,
+                                      .stack = m_frame.desc->stack,
+                                      .frame = m_frame.desc,
+                                      .imageSizes = imageSizes},
+                                     block, desc.user);
+    if (used > block.size()) {
+        fail(std::format("effect '{}': the setup of pass '{}' returned {} bytes, at most {}: the pass is skipped", effect.name,
+                         desc.entry, used, block.size()));
+        return 0;
+    }
+    // The shader may declare more than was filled: the rest is 0.
+    return used == 0 ? 0 : std::min(std::max(used, pass.shader->blockBytes), static_cast<uint32_t>(block.size()));
+}
+
+// The effect's pre-passes, each into its own image, then its own pass `last`.
+void CPostFx::runPasses(const PostEffect_t& effect, std::span<const PostSetting_t* const> later, PostPass_t last) {
+    const std::vector<PostImage_t> reads = readImages(effect);
+    std::vector<PostImage_t> images;  // one per pre-pass; without a texture: skipped
+    const auto bound = [&](const std::vector<uint32_t>& wanted) {
+        std::vector<PostImage_t> list = wanted.empty() ? images : std::vector<PostImage_t>{};
+        for (const uint32_t image : wanted) {
+            list.push_back(images[image]);
+        }
+        list.insert(list.end(), reads.begin(), reads.end());
+        return list;
+    };
+    bool failed = false;
     for (std::size_t i = 0; i < effect.prePasses.size(); ++i) {
         const PostPassDesc_t& desc = effect.prePasses[i];
-        const PostImage_t image = acquire(passExtent(desc.width, m_frame.inputSize.x, desc),
-                                          passExtent(desc.height, m_frame.inputSize.y, desc));
-        if (!image.texture.valid()) {
-            break;
-        }
+        const glm::uvec2 size{passExtent(desc.width, m_frame.inputSize.x, desc), passExtent(desc.height, m_frame.inputSize.y, desc)};
+        const std::vector<PostImage_t> passImages = bound(desc.images);
         PostPass_t pass = last;
         pass.shader = &effect.shaders[i + 1];
-        pass.target = image;
-        pass.passImages = images;
+        pass.images = passImages;
+        alignas(16) std::array<std::byte, kGpuMaxUniformBytes> block;
+        if (desc.setup != nullptr) {
+            block.fill(std::byte{0});
+            const uint32_t bytes = setupPass(effect, desc, pass, size, block);
+            if (bytes == 0) {
+                images.push_back({});
+                continue;
+            }
+            pass.block = std::span{block}.first(bytes);
+        }
+        pass.target = acquire(size.x, size.y, desc.format == EGpuFormat::kUndefined ? kIntermediateFormat : desc.format);
+        images.push_back(pass.target);
+        failed = !pass.target.texture.valid();
+        if (failed) {
+            break;
+        }
         draw(pass);
-        images.push_back(image);
     }
-    if (images.size() == effect.prePasses.size()) {
-        last.passImages = images;
-        draw(last);
-    } else {
-        copy(last.source, last.target);
+    if (!effect.imagesOnly) {
+        if (failed) {
+            copy(last.source, last.target);
+        } else {
+            const std::vector<PostImage_t> lastImages = bound(effect.images);
+            last.images = lastImages;
+            draw(last);
+        }
     }
-    for (const PostImage_t& image : images) {
-        release(image);
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        if (!failed && images[i].texture.valid() && readBy(later, effect.prePasses[i].publish)) {
+            publish(effect.prePasses[i].publish, images[i]);
+        } else {
+            release(images[i]);
+        }
     }
 }
 
@@ -548,7 +717,7 @@ void CPostFx::bindSun() {
         .color = glm::vec4{sun.present ? sun.color : glm::vec3{0.0f}, 1.0f / static_cast<float>(std::max(sun.atlasSize, 1u))},
     };
     m_graphics->setUniforms(EShaderStage::kFragment, kSunUniformSlot, uniforms);
-    m_graphics->bindTexture(EShaderStage::kFragment, kSunAtlasSlot, shadowed ? sun.atlas : m_white, m_pointSampler);
+    m_graphics->bindTexture(EShaderStage::kFragment, kPostSunAtlasSlot, shadowed ? sun.atlas : m_white, m_pointSampler);
 }
 
 void CPostFx::bindView() {
@@ -577,7 +746,11 @@ void CPostFx::draw(const PostPass_t& pass) {
         .camera = {m_frame.camera.nearPlane, m_frame.camera.farPlane, m_frame.camera.orthographic ? 1.0f : 0.0f, 0.0f},
     };
     m_graphics->setUniforms(EShaderStage::kFragment, 0, frame);
-    m_graphics->setUniforms(EShaderStage::kFragment, 1, *pass.params);
+    if (pass.block.empty()) {
+        m_graphics->setUniforms(EShaderStage::kFragment, 1, *pass.params);
+    } else {
+        m_graphics->setUniformBytes(EShaderStage::kFragment, 1, pass.block);
+    }
 
     for (uint32_t slot = 0; slot < pass.shader->samplerCount; ++slot) {
         if (slot == 0) {
@@ -587,13 +760,16 @@ void CPostFx::draw(const PostPass_t& pass) {
         } else {
             const uint32_t index = slot - 2;
             GpuTextureHandle_t texture = index < kPostMaxTextures ? pass.textures[index] : GpuTextureHandle_t{};
-            if (slot >= kPassImageSlot && slot - kPassImageSlot < pass.passImages.size()) {
-                texture = pass.passImages[slot - kPassImageSlot].texture;
+            GpuSamplerHandle_t sampler = m_linearSampler;
+            if (slot >= kPostPassImageSlot && slot - kPostPassImageSlot < pass.images.size()) {
+                const PostImage_t& image = pass.images[slot - kPostPassImageSlot];
+                texture = image.texture;
+                sampler = isFloat32Format(image.format) ? m_pointSampler : m_linearSampler;
             }
             if (!texture.valid() || m_graphics->textureInfo(texture).width == 0) {
                 texture = m_white;
             }
-            m_graphics->bindTexture(EShaderStage::kFragment, slot, texture, m_linearSampler);
+            m_graphics->bindTexture(EShaderStage::kFragment, slot, texture, sampler);
         }
     }
     if (pass.sunShadow) {

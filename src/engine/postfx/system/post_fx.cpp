@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <format>
 #include <iterator>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -15,6 +18,8 @@
 namespace zigzag {
 
 namespace {
+
+constexpr float kLargestHalf = 65504.0f;
 
 PostParamDesc_t floatParam(std::string name, float value) {
     return {.name = std::move(name), .type = EPostParamType::kFloat, .defaultValue = value};
@@ -129,6 +134,55 @@ std::size_t insertPosition(const List& list, EPostPlace place, int32_t relative,
     return list.size();
 }
 
+// How many pre-pass images a pass binds. drawnBefore: the pre-passes that run before it.
+std::size_t imageCount(const std::vector<uint32_t>& images, std::size_t drawnBefore) {
+    return images.empty() ? drawnBefore : images.size();
+}
+
+// "": the images a pass reads are fine.
+std::string imagesFault(const std::vector<uint32_t>& images, std::size_t drawnBefore, std::size_t reads) {
+    for (const uint32_t image : images) {
+        if (image >= drawnBefore) {
+            return std::format("reads the image of pre-pass {}, which is not drawn before it", image);
+        }
+    }
+    const std::size_t count = imageCount(images, drawnBefore);
+    if (count > kPostMaxPassImages) {
+        return std::format("reads {} pre-pass images, at most {}: list the ones it needs in 'images'", count, kPostMaxPassImages);
+    }
+    const std::size_t textures = kPostPassImageSlot + count + reads;
+    if (count + reads > 0 && textures > kGpuMaxTextureSlots) {
+        return std::format("needs {} textures, at most {} ({} fixed, {} pre-pass images, {} reads)", textures, kGpuMaxTextureSlots,
+                           kPostPassImageSlot, count, reads);
+    }
+    return {};
+}
+
+// "": the names an effect reads and publishes are fine.
+std::string namesFault(const PostEffectDesc_t& desc) {
+    for (std::size_t i = 0; i < desc.reads.size(); ++i) {
+        const PostReadDesc_t& read = desc.reads[i];
+        if (read.image.empty() || std::ranges::count(desc.reads, read.image, &PostReadDesc_t::image) > 1) {
+            return std::format("read {} ('{}') has no image name, or one that is repeated", i, read.image);
+        }
+        if (!std::isfinite(read.fallback) || std::abs(read.fallback) > kLargestHalf) {
+            return std::format("the fallback of '{}' is not a finite half float", read.image);
+        }
+        if (std::ranges::contains(desc.prePasses, read.image, &PostPassDesc_t::publish)) {
+            return std::format("it reads '{}', which it publishes itself: read a pre-pass through 'images'", read.image);
+        }
+    }
+    for (const PostPassDesc_t& pass : desc.prePasses) {
+        if (!pass.publish.empty() && std::ranges::count(desc.prePasses, pass.publish, &PostPassDesc_t::publish) > 1) {
+            return std::format("two pre-passes publish '{}'", pass.publish);
+        }
+    }
+    if (desc.imagesOnly && std::ranges::all_of(desc.prePasses, [](const PostPassDesc_t& pass) { return pass.publish.empty(); })) {
+        return "it is 'imagesOnly' but publishes no image";
+    }
+    return {};
+}
+
 }  // namespace
 
 // --- lifecycle --------------------------------------------------------------
@@ -211,9 +265,20 @@ void CPostFx::addEffect(PostEffect_t effect, EPostPlace place, std::string_view 
     effect.uniformCount = uniforms;
     effect.shaders.resize(effect.entries.size());
     for (std::size_t i = 0; i < effect.entries.size(); ++i) {
-        const bool ownFile = i > 0 && i <= effect.prePasses.size() && !effect.prePasses[i - 1].shader.empty();
-        loadShader(effect.shaders[i], ownFile ? effect.prePasses[i - 1].shader : effect.shaderFile, effect.entries[i],
-                   EShaderKind::kFragment);
+        if (i == 0 && effect.imagesOnly) {
+            continue;
+        }
+        // A built-in chain has entries without pre-passes.
+        const PostPassDesc_t* pass = i > 0 && i <= effect.prePasses.size() ? &effect.prePasses[i - 1] : nullptr;
+        // Where the reads are bound differs from pass to pass: postfx_inputs.hlsli takes the numbers from here.
+        std::vector<ShaderDefine_t> defines;
+        const std::size_t images = pass != nullptr ? imageCount(pass->images, i - 1) : imageCount(effect.images, effect.prePasses.size());
+        for (std::size_t read = 0; read < effect.reads.size(); ++read) {
+            defines.push_back({.name = "ZIGZAG_POST_READ" + std::to_string(read),
+                               .value = std::to_string(kPostPassImageSlot + images + read)});
+        }
+        loadShader(effect.shaders[i], pass != nullptr && !pass->shader.empty() ? pass->shader : effect.shaderFile, effect.entries[i],
+                   EShaderKind::kFragment, std::move(defines));
     }
 
     const int32_t relative = relativeTo.empty() ? -1 : findEffect(relativeTo);
@@ -253,8 +318,10 @@ void CPostFx::defineVars() {
 }
 
 void CPostFx::fail(std::string message) {
-    ZIGZAG_LOG_WARN("postfx", "{}", message);
-    m_error = std::move(message);
+    if (message != m_error) {  // a failure that repeats every frame is logged once
+        ZIGZAG_LOG_WARN("postfx", "{}", message);
+        m_error = std::move(message);
+    }
 }
 
 // --- lookups ----------------------------------------------------------------
@@ -416,8 +483,62 @@ std::vector<std::string> CPostFx::order(PostStackId_t stack) const {
 
 // --- custom effects ---------------------------------------------------------
 
+// "": the passes of the effect are fine.
+std::string CPostFx::passFault(const PostEffectDesc_t& desc) const {
+    if (desc.prePasses.size() > kPostMaxPrePasses) {
+        return std::format("{} pre-passes, at most {}", desc.prePasses.size(), kPostMaxPrePasses);
+    }
+    for (std::size_t i = 0; i < desc.prePasses.size(); ++i) {
+        const PostPassDesc_t& pass = desc.prePasses[i];
+        const std::string label = std::format("pre-pass {} ('{}') ", i, pass.entry);
+        if (pass.entry.empty() || (pass.shader.empty() && desc.shader.empty())) {
+            return label + "has no entry or no shader";
+        }
+        if (pass.format != EGpuFormat::kUndefined &&
+            (isDepthFormat(pass.format) ||
+             (m_graphics != nullptr &&
+              !m_graphics->supportsFormat(pass.format, EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled)))) {
+            return label + "has a format that this device cannot draw into and sample";
+        }
+        if (const std::string fault = imagesFault(pass.images, i, desc.reads.size()); !fault.empty()) {
+            return label + fault;
+        }
+    }
+    if (!desc.imagesOnly) {
+        if (const std::string fault = imagesFault(desc.images, desc.prePasses.size(), desc.reads.size()); !fault.empty()) {
+            return "its own pass " + fault;
+        }
+    }
+    return namesFault(desc);
+}
+
+// "": no effect waits for an image that is made from this effect's own images. In such a circle one read could never be
+// served, whatever the order.
+std::string CPostFx::cycleFault(const PostEffectDesc_t& desc) const {
+    std::vector<std::string_view> names;  // images the new effect needs, directly or through others
+    for (const PostReadDesc_t& read : desc.reads) {
+        names.push_back(read.image);
+    }
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        for (const PostEffect_t& effect : m_effects) {
+            if (!std::ranges::contains(effect.prePasses, names[i], &PostPassDesc_t::publish)) {
+                continue;
+            }
+            for (const PostRead_t& read : effect.reads) {
+                if (std::ranges::contains(desc.prePasses, read.image, &PostPassDesc_t::publish)) {
+                    return std::format("a circle: it needs '{}' of '{}', which needs its '{}'", names[i], effect.name, read.image);
+                }
+                if (!std::ranges::contains(names, std::string_view{read.image})) {
+                    names.push_back(read.image);
+                }
+            }
+        }
+    }
+    return {};
+}
+
 bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
-    if (desc.name.empty() || desc.shader.empty() || desc.entry.empty() || findEffect(desc.name) >= 0) {
+    if (desc.name.empty() || (!desc.imagesOnly && (desc.shader.empty() || desc.entry.empty())) || findEffect(desc.name) >= 0) {
         fail("registerEffect: missing name / shader, or the name '" + desc.name + "' is taken");
         return false;
     }
@@ -441,9 +562,12 @@ bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
         fail("registerEffect '" + desc.name + "': too many parameters");
         return false;
     }
-    if (desc.prePasses.size() > kPostMaxPrePasses ||
-        std::ranges::any_of(desc.prePasses, [](const PostPassDesc_t& pass) { return pass.entry.empty(); })) {
-        fail("registerEffect '" + desc.name + "': too many pre-passes, or one without an entry");
+    std::string fault = passFault(desc);
+    if (fault.empty()) {
+        fault = cycleFault(desc);
+    }
+    if (!fault.empty()) {
+        fail("registerEffect '" + desc.name + "': " + fault);
         return false;
     }
 
@@ -459,6 +583,14 @@ bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
     effect.params = desc.parameters;
     effect.requiresDepth = desc.requiresDepth;
     effect.sunShadow = desc.sunShadow;
+    effect.images = desc.images;
+    effect.imagesOnly = desc.imagesOnly;
+    for (const PostReadDesc_t& read : desc.reads) {
+        effect.reads.push_back({.image = read.image, .value = read.fallback});
+    }
+    if (!createFallbacks(effect)) {
+        return false;
+    }
     addEffect(std::move(effect), desc.place, desc.relativeTo);
     return true;
 }

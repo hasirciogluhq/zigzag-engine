@@ -199,6 +199,84 @@ TEST_F(PostFxSettings, PrePassesAreLimited) {
     EXPECT_FALSE(postfx->registerEffect(desc));
 }
 
+// The parts are in lastError().
+testing::AssertionResult refused(IPostFx* postfx, const PostEffectDesc_t& desc, const std::vector<std::string>& parts) {
+    if (postfx->registerEffect(desc)) {
+        return testing::AssertionFailure() << "'" << desc.name << "' was accepted";
+    }
+    const std::string error = postfx->lastError();
+    for (const std::string& part : parts) {
+        if (!error.contains(part)) {
+            return testing::AssertionFailure() << "no '" << part << "' in: " << error;
+        }
+    }
+    return testing::AssertionSuccess();
+}
+
+PostEffectDesc_t publisher(std::string name, std::string image, std::vector<PostReadDesc_t> reads = {}) {
+    return {.name = std::move(name),
+            .shader = "test_postfx_publish",
+            .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+            .prePasses = {{.entry = "fragment_value", .halvings = 1, .publish = std::move(image)}},
+            .reads = std::move(reads),
+            .imagesOnly = true};
+}
+
+TEST_F(PostFxSettings, MoreTexturesThanAPassCanBindAreRefused) {
+    PostEffectDesc_t desc{.name = "greedy", .shader = "test_postfx_read"};
+    desc.prePasses.resize(8);
+    desc.reads = {{.image = "a"}, {.image = "b"}};  // 7 fixed + 8 images + 2 reads
+    EXPECT_TRUE(refused(postfx, desc, {"'greedy'", "17 textures", "at most 16"}));
+    desc.reads.pop_back();
+    EXPECT_TRUE(postfx->registerEffect(desc)) << postfx->lastError();
+
+    desc.name = "greedy pass";
+    desc.reads.assign(10, {});
+    for (std::size_t i = 0; i < desc.reads.size(); ++i) {
+        desc.reads[i].image = "image" + std::to_string(i);
+    }
+    desc.prePasses.resize(1);
+    EXPECT_TRUE(refused(postfx, desc, {"'greedy pass'", "pre-pass 0", "17 textures"}));
+}
+
+TEST_F(PostFxSettings, APassReadsAtMostEightImagesDrawnBeforeIt) {
+    PostEffectDesc_t desc{.name = "long", .shader = "test_postfx_publish"};
+    desc.prePasses.resize(9);
+    EXPECT_TRUE(refused(postfx, desc, {"'long'", "its own pass", "9 pre-pass images", "'images'"}));
+    desc.images = {8};
+    EXPECT_TRUE(postfx->registerEffect(desc)) << postfx->lastError();
+
+    desc.name = "bad";
+    desc.images = {9};
+    EXPECT_TRUE(refused(postfx, desc, {"'bad'", "its own pass", "pre-pass 9"}));
+    desc.images = {8};
+    desc.prePasses[3].images = {3};  // itself
+    EXPECT_TRUE(refused(postfx, desc, {"'bad'", "pre-pass 3"}));
+    desc.prePasses[3].images = {1, 5};  // a later one
+    EXPECT_TRUE(refused(postfx, desc, {"'bad'", "pre-pass 3", "pre-pass 5"}));
+    desc.prePasses[3].images = {};
+    desc.prePasses[3].format = EGpuFormat::kD32Float;
+    EXPECT_TRUE(refused(postfx, desc, {"'bad'", "pre-pass 3", "format"}));
+}
+
+TEST_F(PostFxSettings, ImageNamesAreChecked) {
+    EXPECT_TRUE(refused(postfx, {.name = "bad", .shader = "x", .reads = {{.image = ""}}}, {"'bad'", "read 0"}));
+    EXPECT_TRUE(refused(postfx, {.name = "bad", .shader = "x", .reads = {{.image = "a"}, {.image = "a"}}}, {"'bad'", "'a'"}));
+    EXPECT_TRUE(refused(postfx, {.name = "bad", .shader = "x", .reads = {{.image = "a", .fallback = INFINITY}}}, {"'bad'", "'a'"}));
+    EXPECT_TRUE(refused(postfx, publisher("bad", "a", {{.image = "a"}}), {"'bad'", "'a'"}));  // its own image
+    EXPECT_TRUE(refused(postfx, publisher("bad", ""), {"'bad'", "publishes no image"}));
+    PostEffectDesc_t twice = publisher("bad", "a");
+    twice.prePasses.push_back(twice.prePasses.front());
+    EXPECT_TRUE(refused(postfx, twice, {"'bad'", "'a'"}));
+}
+
+TEST_F(PostFxSettings, EffectsThatNeedEachOtherAreRefused) {
+    ASSERT_TRUE(postfx->registerEffect(publisher("first", "a", {{.image = "c"}})));
+    ASSERT_TRUE(postfx->registerEffect(publisher("second", "b", {{.image = "a"}})));
+    EXPECT_TRUE(refused(postfx, publisher("third", "c", {{.image = "b"}}), {"'third'", "circle", "'c'"}));
+    EXPECT_TRUE(postfx->registerEffect(publisher("third", "c"))) << postfx->lastError();
+}
+
 TEST_F(PostFxSettings, StaleIdsAreIgnored) {
     const PostVolumeId_t volume = postfx->createVolume(stack, {});
     postfx->destroyStack(stack);
@@ -549,6 +627,193 @@ TEST_F(PostFxRender, PrePassesFeedTheEffect) {
     EXPECT_NEAR(c.b, 1.0f / 8.0f, 0.001f);  // 20 -> 32 -> 16 -> 8 pixels
     EXPECT_EQ(postfx->stats().passes, 3u);
     EXPECT_EQ(postfx->stats().effects, 1u);
+}
+
+PostEffectDesc_t reader(std::string name = "reader") {
+    return {.name = std::move(name),
+            .shader = "test_postfx_read",
+            .prePasses = {{.entry = "fragment_double"}},
+            .reads = {{.image = "glow", .fallback = 0.25f}, {.image = "light", .fallback = 1.0f}}};
+}
+
+TEST_F(PostFxRender, AnEffectReadsTheImageOfAnother) {
+    ASSERT_TRUE(postfx->registerEffect(publisher("glow maker", "glow"))) << postfx->lastError();
+    ASSERT_TRUE(postfx->registerEffect(publisher("light maker", "light"))) << postfx->lastError();
+    ASSERT_TRUE(postfx->registerEffect(reader())) << postfx->lastError();
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "glow maker", true));
+    ASSERT_TRUE(postfx->setEnabled(stack, "light maker", true));
+    ASSERT_TRUE(postfx->setEnabled(stack, "reader", true));
+    ASSERT_TRUE(postfx->setFloat(stack, "glow maker", "value", 3.0f));
+    const GpuTextureHandle_t input = hdr(16, [](uint32_t, uint32_t) { return grey(0.125f); });
+
+    glm::vec4 c = run(input).at(8, 8);
+    EXPECT_NEAR(c.r, 3.125f, 0.01f);  // the picture went through the makers unchanged
+    EXPECT_NEAR(c.g, 6.0f, 0.01f);
+    EXPECT_NEAR(c.b, 0.5f, 0.01f);
+    EXPECT_EQ(postfx->stats().passes, 4u);
+    EXPECT_EQ(postfx->stats().effects, 3u);
+
+    ASSERT_TRUE(postfx->setEnabled(stack, "glow maker", false));  // the fallback; the other image stays
+    c = run(input).at(8, 8);
+    EXPECT_NEAR(c.r, 0.375f, 0.01f);
+    EXPECT_NEAR(c.g, 0.5f, 0.01f);
+    EXPECT_NEAR(c.b, 0.5f, 0.01f);
+    EXPECT_EQ(postfx->stats().passes, 3u);
+    EXPECT_STREQ(postfx->lastError(), "");
+}
+
+TEST_F(PostFxRender, ImagesNobodyReadsAreNotMade) {
+    ASSERT_TRUE(postfx->registerEffect(publisher("glow maker", "glow")));
+    ASSERT_TRUE(postfx->registerEffect(publisher("chain", "light", {{.image = "glow"}})));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "glow maker", true));
+    ASSERT_TRUE(postfx->setEnabled(stack, "chain", true));
+    const GpuTextureHandle_t input = hdr(8, [](uint32_t, uint32_t) { return grey(0.25f); });
+    EXPECT_NEAR(run(input).at(4, 4).r, 0.25f, 0.001f);
+    EXPECT_EQ(postfx->stats().passes, 0u);
+    EXPECT_EQ(postfx->stats().targets, 0u);
+    EXPECT_TRUE(postfx->stats().copied);
+}
+
+TEST_F(PostFxRender, TheLastPublisherBeforeTheReaderCounts) {
+    ASSERT_TRUE(postfx->registerEffect(reader()));
+    ASSERT_TRUE(postfx->registerEffect(publisher("one", "glow")));
+    ASSERT_TRUE(postfx->registerEffect(publisher("two", "glow")));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    for (const char* effect : {"one", "two", "reader", kPostExposure}) {
+        ASSERT_TRUE(postfx->setEnabled(stack, effect, true));
+    }
+    ASSERT_TRUE(postfx->setFloat(stack, "one", "value", 1.0f));
+    ASSERT_TRUE(postfx->setFloat(stack, "two", "value", 2.0f));
+    const GpuTextureHandle_t input = hdr(8, [](uint32_t, uint32_t) { return grey(0.0f); });
+    ASSERT_TRUE(postfx->setOrder(stack, std::vector<std::string>{"one", "two", kPostExposure, "reader"}));
+    EXPECT_NEAR(run(input).at(4, 4).r, 2.0f, 0.01f);  // the image outlives the effect between them
+    ASSERT_TRUE(postfx->setOrder(stack, std::vector<std::string>{"one", "reader", "two"}));
+    EXPECT_NEAR(run(input).at(4, 4).r, 1.0f, 0.01f);
+}
+
+TEST_F(PostFxRender, AReadThatCannotBeServedIsReported) {
+    ASSERT_TRUE(postfx->registerEffect(reader()));
+    ASSERT_TRUE(postfx->registerEffect(publisher("glow maker", "glow")));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "reader", true));
+    const GpuTextureHandle_t input = hdr(8, [](uint32_t, uint32_t) { return grey(0.0f); });
+    const glm::vec4 c = run(input).at(4, 4);
+    EXPECT_NEAR(c.r, 0.25f, 0.01f);
+    EXPECT_NEAR(c.b, 1.0f, 0.01f);
+    std::string error = postfx->lastError();  // glow is only off; light has no publisher at all
+    EXPECT_TRUE(error.contains("'reader'") && error.contains("'light'")) << error;
+
+    ASSERT_TRUE(postfx->setEnabled(stack, "glow maker", true));
+    ASSERT_TRUE(postfx->setOrder(stack, std::vector<std::string>{"reader", "glow maker"}));
+    EXPECT_NEAR(run(input).at(4, 4).r, 0.25f, 0.01f);
+    error = postfx->lastError();
+    EXPECT_TRUE(error.contains("'reader'") && error.contains("'glow'") && error.contains("'glow maker'")) << error;
+}
+
+// Twelve passes, each reading the one before, in several formats.
+TEST_F(PostFxRender, ALongChainListsTheImagesItReads) {
+    PostEffectDesc_t desc{.name = "long",
+                          .shader = "test_postfx_publish",
+                          .entry = "fragment_pair",
+                          .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+                          .prePasses = {{.entry = "fragment_value", .format = EGpuFormat::kR32Float}},
+                          .images = {11, 0}};
+    for (uint32_t i = 1; i < 12; ++i) {
+        desc.prePasses.push_back({.entry = "fragment_add_one", .halvings = i % 3, .images = {i - 1}});
+    }
+    ASSERT_TRUE(postfx->registerEffect(desc)) << postfx->lastError();
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "long", true));
+    const glm::vec4 c = run(hdr(16, [](uint32_t, uint32_t) { return grey(0.0f); })).at(8, 8);
+    EXPECT_NEAR(c.r, 11.5f, 0.02f);
+    EXPECT_NEAR(c.g, 0.5f, 0.01f);
+    EXPECT_EQ(postfx->stats().passes, 13u);
+}
+
+TEST_F(PostFxRender, APassDrawsIntoItsOwnFormat) {
+    PostEffectDesc_t maker = publisher("glow maker", "glow");
+    maker.prePasses[0].format = EGpuFormat::kR8Unorm;
+    ASSERT_TRUE(postfx->registerEffect(maker));
+    ASSERT_TRUE(postfx->registerEffect(reader()));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "glow maker", true));
+    ASSERT_TRUE(postfx->setEnabled(stack, "reader", true));
+    ASSERT_TRUE(postfx->setFloat(stack, "glow maker", "value", 7.0f));
+    EXPECT_NEAR(run(hdr(16, [](uint32_t, uint32_t) { return grey(0.0f); })).at(8, 8).r, 1.0f, 0.01f);  // R8 ends at 1
+    EXPECT_EQ(postfx->stats().targetBytes, 8u * 8u + 16u * 16u * 8u);  // the R8 image, the reader's RGBA16F pre-pass
+}
+
+struct SetupLog_t {
+    PostPassContext_t context;
+    std::vector<glm::uvec2> imageSizes;
+    PostStackId_t stack;
+    float value = 0.0f;
+    uint32_t bytes = 200 * sizeof(glm::vec4);  // what it returns
+};
+
+uint32_t fillBlock(const PostPassContext_t& context, std::span<std::byte> block, void* user) {
+    auto& log = *static_cast<SetupLog_t*>(user);
+    log.context = context;
+    log.imageSizes.assign(context.imageSizes.begin(), context.imageSizes.end());
+    log.value = std::get<float>(context.postfx->value(context.stack, "setup", "value").value());
+    const glm::vec4 first{log.value};
+    const glm::vec4 last{context.frame->time};
+    std::memcpy(block.data(), &first, sizeof(first));
+    if (log.bytes > sizeof(first)) {
+        std::memcpy(block.data() + 199 * sizeof(last), &last, sizeof(last));
+    }
+    return log.bytes;
+}
+
+TEST_F(PostFxRender, SetupFillsThePassesOwnBlock) {
+    SetupLog_t log;
+    ASSERT_TRUE(postfx->registerEffect({.name = "setup",
+                                        .shader = "test_postfx_publish",
+                                        .entry = "fragment_pair",
+                                        .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+                                        .prePasses = {{.entry = "fragment_value", .width = 4, .height = 2},
+                                                      {.entry = "fragment_block", .halvings = 1, .setup = fillBlock, .user = &log}},
+                                        .images = {1, 0}}))
+        << postfx->lastError();
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "setup", true));
+    const GpuTextureHandle_t input = hdr(16, [](uint32_t, uint32_t) { return grey(0.0f); });
+    glm::vec4 c = run(input, EGpuFormat::kRgba16Float, 2.0f).at(8, 8);
+    EXPECT_NEAR(c.r, 2.5f, 0.01f);  // the first and the last vector of the block
+    EXPECT_NEAR(c.g, 0.5f, 0.01f);  // the pass without setup has its parameters
+    EXPECT_EQ(log.context.inputSize, (glm::uvec2{16, 16}));
+    EXPECT_EQ(log.context.outputSize, (glm::uvec2{8, 8}));
+    EXPECT_EQ(log.context.quality, 1);
+    EXPECT_EQ(log.imageSizes, (std::vector<glm::uvec2>{{4, 2}}));
+
+    log.bytes = sizeof(glm::vec4);  // less than the shader declares: the rest is 0
+    EXPECT_NEAR(run(input, EGpuFormat::kRgba16Float, 2.0f).at(8, 8).r, 0.5f, 0.01f);
+    EXPECT_EQ(postfx->stats().passes, 3u);
+
+    log.bytes = 0;  // skipped: white for the pass that reads it
+    EXPECT_NEAR(run(input).at(8, 8).r, 1.0f, 0.01f);
+    EXPECT_EQ(postfx->stats().passes, 2u);
+    EXPECT_STREQ(postfx->lastError(), "");
+
+    log.bytes = kGpuMaxUniformBytes + 16;
+    (void)run(input);
+    EXPECT_EQ(postfx->stats().passes, 2u);
+    EXPECT_TRUE(std::string{postfx->lastError()}.contains("'setup'")) << postfx->lastError();
+}
+
+TEST_F(PostFxRender, ASkippedPassPublishesNothing) {
+    SetupLog_t log{.bytes = 0};
+    PostEffectDesc_t maker = publisher("setup", "glow");
+    maker.prePasses[0].setup = fillBlock;
+    maker.prePasses[0].user = &log;
+    ASSERT_TRUE(postfx->registerEffect(maker));
+    ASSERT_TRUE(postfx->registerEffect(reader()));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "setup", true));
+    ASSERT_TRUE(postfx->setEnabled(stack, "reader", true));
+    EXPECT_NEAR(run(hdr(8, [](uint32_t, uint32_t) { return grey(0.0f); })).at(4, 4).r, 0.25f, 0.01f);
 }
 
 TEST_F(PostFxRender, VolumeChangesTheImageByCameraPosition) {

@@ -3,6 +3,7 @@
 #include "engine/interface/graphics_types.hpp"
 #include "engine/interface/sun_shadow.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -11,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include <glm/ext/vector_uint2.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
@@ -18,8 +20,10 @@
 namespace zigzag {
 
 class IGraphics;
+class IPostFx;
 class IShaders;
 class IVars;
+struct PostRenderDesc_t;
 
 // postfx.dll interface: the image after the scene, for the 3D and the 2D renderer alike. A stack per camera holds
 // an ordered list of effects (built-in and custom), each with an enabled flag and typed parameters; volumes override
@@ -66,7 +70,8 @@ inline constexpr char kPostGrain[] = "grain";
 
 inline constexpr uint32_t kPostMaxParams = 63;   // non-texture parameters of one effect (one float4 each)
 inline constexpr uint32_t kPostMaxTextures = 4;  // texture parameters of one effect (t2..t5)
-inline constexpr uint32_t kPostMaxPrePasses = 8;  // pre-passes of one custom effect (their images: t7..t14)
+inline constexpr uint32_t kPostMaxPrePasses = 32;  // pre-passes of one custom effect
+inline constexpr uint32_t kPostMaxPassImages = 8;  // pre-pass images one pass reads (t7..t14)
 
 // kVec4 and kColor both hold a glm::vec4; a colour is linear rgba.
 enum class EPostParamType : uint8_t { kFloat, kInt, kVec4, kColor, kTexture };
@@ -82,8 +87,24 @@ struct PostParamDesc_t {
 
 enum class EPostPlace : uint8_t { kBefore, kAfter };
 
-// A pass that runs before a custom effect's own pass and draws an image for it (RGBA16F): a smaller copy of the scene, a
-// depth pyramid, a colour table. It sees the bindings of the effect itself and the images of the pre-passes before it.
+// What a pre-pass's setup function sees.
+struct PostPassContext_t {
+    glm::uvec2 inputSize{0};   // the colour the effect reads (t0)
+    glm::uvec2 outputSize{0};  // the image this pass draws
+    int quality = 1;           // postfx_quality
+    const IPostFx* postfx = nullptr;  // value(stack, ...) gives the parameters of this render(), volumes blended in
+    PostStackId_t stack;
+    const PostRenderDesc_t* frame = nullptr;  // the render() argument: time, matrices, camera
+    // The images the pass reads: its pre-pass images (t7 on), then PostEffectDesc_t::reads. 0 x 0: a pass that was skipped.
+    std::span<const glm::uvec2> imageSizes;
+};
+// Fills the pass's own uniform block, bound at b1 in place of the parameters. `block` (kGpuMaxUniformBytes, all 0) follows
+// the HLSL layout. Returns the bytes used; 0: the pass is skipped. Called on the main thread inside render().
+using PostPassSetupFn = uint32_t (*)(const PostPassContext_t& context, std::span<std::byte> block, void* user);
+
+// A pass that runs before a custom effect's own pass and draws an image for it: a smaller copy of the scene, a depth
+// pyramid, a colour table. It sees the bindings of the effect itself and images of the pre-passes before it. The image of a
+// skipped pass is white for the passes that read it, and is not published.
 struct PostPassDesc_t {
     std::string shader;  // "": the effect's shader file
     std::string entry = "fragment_main";
@@ -93,6 +114,21 @@ struct PostPassDesc_t {
     uint32_t height = 0;
     bool powerOfTwo = false;
     uint32_t halvings = 0;
+    // A colour format the device can draw into. kUndefined: RGBA16F. 32 bit float images are bound without filtering.
+    EGpuFormat format = EGpuFormat::kUndefined;
+    // The pre-passes whose images it reads, from t7 on in this order. Empty: all before it.
+    std::vector<uint32_t> images;
+    std::string publish;  // effects that run later read the image under this name (PostEffectDesc_t::reads); "": nobody
+    PostPassSetupFn setup = nullptr;
+    void* user = nullptr;  // handed to setup
+};
+
+// An image that another effect publishes (PostPassDesc_t::publish).
+struct PostReadDesc_t {
+    std::string image;
+    // Every channel of the 1x1 image that is bound when nobody published it before this effect in this render(): the
+    // publisher is off, was skipped or runs later. The largest finite half float is 65504.
+    float fallback = 1.0f;
 };
 
 // A custom effect: one full-screen fragment shader. It includes "postfx_common.hlsli" and follows its bindings
@@ -111,10 +147,18 @@ struct PostEffectDesc_t {
     // The shader also includes "postfx_sun.hlsli": the sun and its shadow atlas for the view being drawn (t6 and b2,
     // on top of the effect's own textures and parameters), e.g. for fog that the sun lights. false: nothing is bound.
     bool sunShadow = false;
-    // Run in this order, only in a frame where the effect runs. Image n is at t<7 + n> ("postfx_passes.hlsli").
+    // Run in this order, only in a frame where the effect runs. Their images are at t7 on ("postfx_passes.hlsli").
     std::vector<PostPassDesc_t> prePasses;
     // The shaders also include "postfx_view.hlsli": the matrices of the view being drawn (b3).
     bool viewMatrices = false;
+    // The pre-passes whose images the effect's own pass reads, from t7 on in this order. Empty: all of them.
+    std::vector<uint32_t> images;
+    // Images of effects that ran before this one: postRead<n> in "postfx_inputs.hlsli", in every pass of the effect. They
+    // are bound after the pre-pass images. When several effects publish a name, the last one before this effect counts.
+    std::vector<PostReadDesc_t> reads;
+    // Only the pre-passes run and the picture goes on unchanged; `entry` is not used. The effect runs only when an enabled
+    // effect after it reads one of its images.
+    bool imagesOnly = false;
 };
 
 enum class EPostVolumeShape : uint8_t {
@@ -213,8 +257,9 @@ public:
     // Every effect of the stack in run order (enabled or not). Empty for a stale id.
     [[nodiscard]] virtual std::vector<std::string> order(PostStackId_t stack) const = 0;
 
-    // --- custom effects. false: the name is taken, the placement names no effect, too many parameters or
-    // pre-passes, a default of the wrong type, or a repeated parameter name.
+    // --- custom effects. false, with the effect's name and the reason in lastError(): the name is taken, the placement
+    // names no effect, too many parameters, pre-passes or textures in one pass, a default of the wrong type, a repeated name,
+    // a pass that reads an image not drawn before it, or effects that read each other's images in a circle.
     virtual bool registerEffect(const PostEffectDesc_t& desc) = 0;
 
     // --- volumes (belong to one stack)

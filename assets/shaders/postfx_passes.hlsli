@@ -1,6 +1,7 @@
 // The images of a custom post effect's pre-passes, PostEffectDesc_t::prePasses (docs/postfx.md). Include it after
-// "postfx_common.hlsli". Image n is at t<7 + n> / s<7 + n> space2, linear filtering, clamp. A pre-pass sees the images of
-// the pre-passes before it; the others are white.
+// "postfx_common.hlsli". Image n is at t<7 + n> / s<7 + n> space2, linear filtering (none for 32 bit float formats), clamp.
+// Image n is the n-th entry of the pass's `images`; a pass without that list sees the pre-passes before it, in their order.
+// Only the images the pass has may be read: the slots after them are white, or hold the reads of postfx_inputs.hlsli.
 #ifndef ZIGZAG_POSTFX_PASSES_HLSLI
 #define ZIGZAG_POSTFX_PASSES_HLSLI
 
