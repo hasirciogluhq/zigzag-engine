@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <span>
 #include <utility>
@@ -28,6 +29,8 @@ struct FrameUniforms_t {
 
 constexpr uint32_t kSunUniformSlot = 2;
 constexpr uint32_t kSunAtlasSlot = 2 + kPostMaxTextures;
+constexpr uint32_t kViewUniformSlot = 3;
+constexpr uint32_t kPassImageSlot = kSunAtlasSlot + 1;
 
 // b2 space3 of postfx_sun.hlsli.
 struct SunUniforms_t {
@@ -40,6 +43,22 @@ struct SunUniforms_t {
     glm::vec4 direction{0.0f};
     glm::vec4 color{0.0f};
 };
+
+// b3 space3 of postfx_view.hlsli.
+struct ViewUniforms_t {
+    glm::mat4 view{1.0f};
+    glm::mat4 projection{1.0f};
+    glm::mat4 inverseView{1.0f};
+    glm::mat4 inverseProjection{1.0f};
+};
+
+uint32_t passExtent(uint32_t fixed, uint32_t input, const PostPassDesc_t& pass) {
+    if (fixed > 0) {
+        return fixed;
+    }
+    const uint32_t full = pass.powerOfTwo ? std::bit_ceil(input) : input;
+    return std::max(pass.halvings < 32 ? full >> pass.halvings : 0u, 1u);
+}
 
 glm::vec4 sizeVector(const PostImage_t& image) {
     const float width = static_cast<float>(std::max(image.width, 1u));
@@ -339,6 +358,7 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
     const PostImage_t input{.texture = desc.input, .width = inputInfo.width, .height = inputInfo.height, .format = inputInfo.format};
     ++m_renderCount;
     m_frame = {.depth = desc.depth,
+               .inputSize = {inputInfo.width, inputInfo.height},
                .hasDepth = desc.depth.valid() && m_graphics->textureInfo(desc.depth).width > 0,
                .time = desc.time,
                .quality = quality(),
@@ -422,8 +442,36 @@ void CPostFx::runEffect(const PostSetting_t& setting, const PostImage_t& source,
     if (effect.name == kPostFxaa) {
         params[effect.uniformCount].x = fxaaSteps(m_frame.quality);
     }
-    draw({.shader = &effect.shaders[0], .source = source, .target = target, .textures = textures, .params = &params,
-          .name = effect.name.c_str(), .sunShadow = effect.sunShadow});
+    runPasses(effect, {.shader = &effect.shaders[0], .source = source, .target = target, .textures = textures, .params = &params,
+                       .name = effect.name.c_str(), .sunShadow = effect.sunShadow, .viewMatrices = effect.viewMatrices});
+}
+
+// The effect's pre-passes, each into its own image, then its own pass `last` with all of them bound.
+void CPostFx::runPasses(const PostEffect_t& effect, PostPass_t last) {
+    std::vector<PostImage_t> images;
+    for (std::size_t i = 0; i < effect.prePasses.size(); ++i) {
+        const PostPassDesc_t& desc = effect.prePasses[i];
+        const PostImage_t image = acquire(passExtent(desc.width, m_frame.inputSize.x, desc),
+                                          passExtent(desc.height, m_frame.inputSize.y, desc));
+        if (!image.texture.valid()) {
+            break;
+        }
+        PostPass_t pass = last;
+        pass.shader = &effect.shaders[i + 1];
+        pass.target = image;
+        pass.passImages = images;
+        draw(pass);
+        images.push_back(image);
+    }
+    if (images.size() == effect.prePasses.size()) {
+        last.passImages = images;
+        draw(last);
+    } else {
+        copy(last.source, last.target);
+    }
+    for (const PostImage_t& image : images) {
+        release(image);
+    }
 }
 
 void CPostFx::runBloom(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target) {
@@ -503,6 +551,15 @@ void CPostFx::bindSun() {
     m_graphics->bindTexture(EShaderStage::kFragment, kSunAtlasSlot, shadowed ? sun.atlas : m_white, m_pointSampler);
 }
 
+void CPostFx::bindView() {
+    const PostRenderDesc_t& desc = *m_frame.desc;
+    const ViewUniforms_t uniforms{.view = desc.view,
+                                  .projection = desc.projection,
+                                  .inverseView = glm::inverse(desc.view),
+                                  .inverseProjection = glm::inverse(desc.projection)};
+    m_graphics->setUniforms(EShaderStage::kFragment, kViewUniformSlot, uniforms);
+}
+
 void CPostFx::draw(const PostPass_t& pass) {
     const GpuPipelineHandle_t pipeline = pipelineFor(pass.shader->gpu, pass.target.format, pass.blend);
     if (!pipeline.valid()) {
@@ -530,6 +587,9 @@ void CPostFx::draw(const PostPass_t& pass) {
         } else {
             const uint32_t index = slot - 2;
             GpuTextureHandle_t texture = index < kPostMaxTextures ? pass.textures[index] : GpuTextureHandle_t{};
+            if (slot >= kPassImageSlot && slot - kPassImageSlot < pass.passImages.size()) {
+                texture = pass.passImages[slot - kPassImageSlot].texture;
+            }
             if (!texture.valid() || m_graphics->textureInfo(texture).width == 0) {
                 texture = m_white;
             }
@@ -538,6 +598,9 @@ void CPostFx::draw(const PostPass_t& pass) {
     }
     if (pass.sunShadow) {
         bindSun();
+    }
+    if (pass.viewMatrices) {
+        bindView();
     }
     m_graphics->draw(3, 1, 0);
     m_graphics->endRenderPass();

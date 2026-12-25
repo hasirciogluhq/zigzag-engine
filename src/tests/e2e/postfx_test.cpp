@@ -20,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include <glm/ext/matrix_transform.hpp>
+
 namespace {
 
 using namespace zigzag;
@@ -186,6 +188,15 @@ TEST_F(PostFxSettings, RegisteredEffectGoesToItsPlace) {
     EXPECT_FALSE(postfx->registerEffect({.name = "other", .shader = "x", .relativeTo = "nothing"}));
     EXPECT_FALSE(postfx->registerEffect(
         {.name = "bad", .shader = "x", .parameters = {{.name = "a", .type = EPostParamType::kInt, .defaultValue = 1.0f}}}));
+}
+
+TEST_F(PostFxSettings, PrePassesAreLimited) {
+    PostEffectDesc_t desc{.name = "chain", .shader = "test_postfx_passes"};
+    desc.prePasses.resize(kPostMaxPrePasses + 1);
+    EXPECT_FALSE(postfx->registerEffect(desc));
+    desc.prePasses.resize(1);
+    desc.prePasses[0].entry.clear();
+    EXPECT_FALSE(postfx->registerEffect(desc));
 }
 
 TEST_F(PostFxSettings, StaleIdsAreIgnored) {
@@ -515,6 +526,29 @@ TEST_F(PostFxRender, CustomEffectRunsAtItsPlace) {
     EXPECT_NEAR(run(input).at(2, 2).r, 0.8f, 0.01f);  // tonemap 0.25 -> 0.2, then invert -> 0.8
     ASSERT_TRUE(postfx->setFloat(stack, "invert", "amount", 0.5f));
     EXPECT_NEAR(run(input).at(2, 2).r, 0.5f, 0.01f);
+}
+
+TEST_F(PostFxRender, PrePassesFeedTheEffect) {
+    ASSERT_TRUE(postfx->registerEffect(
+        {.name = "chain",
+         .shader = "test_postfx_passes",
+         .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+         .prePasses = {{.entry = "fragment_first", .width = 2, .height = 1},
+                       {.shader = "test_postfx_passes", .entry = "fragment_second", .powerOfTwo = true, .halvings = 2}},
+         .viewMatrices = true}));
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "chain", true));
+    const GpuTextureHandle_t output = texture(20, 20, EGpuFormat::kRgba16Float);
+    postfx->render({.stack = stack,
+                    .input = hdr(20, [](uint32_t, uint32_t) { return grey(0.0f); }),
+                    .output = output,
+                    .view = glm::translate(glm::mat4{1.0f}, glm::vec3{-3.0f, 0.0f, 0.0f})});
+    const glm::vec4 c = read(output).at(10, 10);
+    EXPECT_NEAR(c.r, 0.75f, 0.01f);
+    EXPECT_NEAR(c.g, 3.0f, 0.01f);           // the eye
+    EXPECT_NEAR(c.b, 1.0f / 8.0f, 0.001f);  // 20 -> 32 -> 16 -> 8 pixels
+    EXPECT_EQ(postfx->stats().passes, 3u);
+    EXPECT_EQ(postfx->stats().effects, 1u);
 }
 
 TEST_F(PostFxRender, VolumeChangesTheImageByCameraPosition) {

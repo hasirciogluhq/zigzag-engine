@@ -6,9 +6,12 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <glm/vec2.hpp>
 
 namespace zigzag {
 
@@ -30,13 +33,15 @@ struct PostEffect_t {
     std::string var;  // "postfx_<name>" for built-ins, "" for custom effects
     EPostPasses passes = EPostPasses::kSingle;
     std::string shaderFile;
-    std::vector<std::string> entries;   // one per pass of the chain
+    std::vector<std::string> entries;   // one per pass of the chain; a custom effect: its own, then its pre-passes
     std::vector<PostShader_t> shaders;  // the same order
     std::vector<PostParamDesc_t> params;
     std::vector<uint32_t> slots;  // per parameter: its postParams index, or its texture index for a texture
     uint32_t uniformCount = 0;    // non-texture parameters; postParams[uniformCount] is free for the passes
     bool requiresDepth = false;
     bool sunShadow = false;
+    bool viewMatrices = false;
+    std::vector<PostPassDesc_t> prePasses;
 };
 
 struct PostSetting_t {
@@ -97,6 +102,7 @@ using PostParams_t = std::array<glm::vec4, kPostMaxParams + 1>;
 // What every pass of one render() shares.
 struct PostFrameInfo_t {
     GpuTextureHandle_t depth;
+    glm::uvec2 inputSize{0};
     bool hasDepth = false;
     float time = 0.0f;
     int quality = 1;
@@ -113,7 +119,9 @@ struct PostPass_t {
     EGpuBlend blend = EGpuBlend::kNone;
     EGpuLoadOp load = EGpuLoadOp::kDontCare;
     const char* name = "postfx";
-    bool sunShadow = false;  // bind postfx_sun.hlsli's block and atlas
+    bool sunShadow = false;     // bind postfx_sun.hlsli's block and atlas
+    bool viewMatrices = false;  // bind postfx_view.hlsli's block
+    std::span<const PostImage_t> passImages;  // of the pre-passes that ran, postfx_passes.hlsli
 };
 
 // Interface: IPostFx (PostFx001). The CPU side (effects, stacks, volumes) is in post_fx.cpp, the GPU side (shaders,
@@ -182,10 +190,12 @@ private:
     [[nodiscard]] bool outputFor(const PostRenderDesc_t& desc, PostImage_t& output) const;
     void copy(const PostImage_t& input, const PostImage_t& output);
     void runEffect(const PostSetting_t& setting, const PostImage_t& source, const PostImage_t& target);
+    void runPasses(const PostEffect_t& effect, PostPass_t last);
     void runBloom(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void runDof(const PostEffect_t& effect, const PostParams_t& params, const PostImage_t& source, const PostImage_t& target);
     void draw(const PostPass_t& pass);
     void bindSun();
+    void bindView();
     [[nodiscard]] PostParams_t packParams(const PostEffect_t& effect, const PostSetting_t& setting,
                                           std::array<GpuTextureHandle_t, kPostMaxTextures>& textures) const;
     [[nodiscard]] bool varOn(const std::string& name) const;

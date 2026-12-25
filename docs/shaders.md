@@ -97,7 +97,7 @@ All in `assets/shaders/`, each file owned by the module that loads it (`shaders.
 | --- | --- |
 | `material_*.hlsl`, `material_*.hlsli` | `materials.dll` (the built-in material templates) |
 | `lighting.hlsli` | `lighting.dll` (included by lit materials) |
-| `postfx_*.hlsl`, `postfx_common.hlsli` | `postfx.dll` |
+| `postfx_*.hlsl`, `postfx_*.hlsli` | `postfx.dll` |
 | `draw2d.hlsl` | `draw2d.dll` |
 | `render_*.hlsl` | `render.dll` (debug lines, world-space text) |
 | `test_*.hlsl`, `test_*.hlsli` | test fixtures only (`test_shaders_*` for `shaders_test.cpp`); never loaded by the engine |
