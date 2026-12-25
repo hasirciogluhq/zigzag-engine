@@ -33,8 +33,8 @@ add_requires("freetype", "sheenbidi")
 add_requires("harfbuzz", {configs = {freetype = true}})
 -- GUI layout (gui.dll): flexbox.
 add_requires("yoga")
--- 2D physics (physics2d.dll).
-add_requires("box2d")
+-- 2D physics (physics2d.dll). Pinned: 3.2 renames calls and changes callback signatures physics2d uses.
+add_requires("box2d v3.1.1")
 -- JSON (assets.dll: atlases, tilemaps; materials.dll, gui.dll, map.dll: their files).
 add_requires("nlohmann_json")
 -- Tests (src/tests): unit + end-to-end. `main = true` gives unit_tests its main(); e2e_tests has its own.
