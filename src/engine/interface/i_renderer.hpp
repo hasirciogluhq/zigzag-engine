@@ -46,6 +46,10 @@ public:
     // for, a size that is no whole number of vertices / indices, or indices without vertices (lastError()).
     virtual bool updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) = 0;
 
+    // Who picks the LOD of draws with DrawItem_t::lods. nullptr (the default): visibility.dll by distance. Not owned:
+    // set nullptr before the picker goes away; shutdown() forgets it.
+    virtual void setLodPicker(ILodPicker* picker) = 0;
+
     // --- frame ---
     virtual void beginFrame(const FrameDesc_t& frame) = 0;  // drops the views and draws of the last frame
     // Adds a view (at most kMaxViews per frame); views are drawn in the order they were set, each into its own

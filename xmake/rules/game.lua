@@ -10,6 +10,9 @@
 -- debug:        engine/ + `assets.mounts` (the asset folders themselves are mounted: hot reload) next to the executable
 -- other modes:  build/dist/<target>-<plat>-<arch>/: executable, engine/, engine.pack, <target>.pack. Ship that folder.
 -- mountGameFiles() (engine/host/game_files.hpp) mounts either one.
+--
+-- Any other package of the target that has share/zigzag-engine/addon.txt is an add-on: the shared libraries in its lib/
+-- (Windows: bin/) are modules and go into engine/, its assets/ is mounted or packed after the engine's.
 rule("game")
     on_config(function (target)
         target:add("rpathdirs", "@executable_path/engine")
@@ -26,6 +29,17 @@ rule("game")
         local outdir = loose and target:targetdir() or path.join(config.builddir(), "dist", format("%s-%s-%s", target:name(), target:plat(), target:arch()))
         local enginedir = path.join(outdir, "engine")
 
+        local addons = {}
+        for _, other in ipairs(target:orderpkgs()) do
+            if other:name() ~= "zigzag-engine" and os.isfile(path.join(other:installdir(), "share", "zigzag-engine", "addon.txt")) then
+                table.insert(addons, other:installdir())
+            end
+        end
+        local function modulesOf(folder)
+            return table.join(os.files(path.join(folder, "lib", "*.dylib")), os.files(path.join(folder, "lib", "*.so")),
+                              os.files(path.join(folder, "lib", "*.so.*")), os.files(path.join(folder, "bin", "*.dll")))
+        end
+
         local function absolute(value)
             return path.absolute(value, target:scriptdir())
         end
@@ -33,6 +47,12 @@ rule("game")
         for _, folder in ipairs(table.wrap(target:values("zigzag.assets") or "assets")) do
             assert(os.isdir(absolute(folder)), "rule game: no asset folder %s", absolute(folder))
             table.insert(assets, absolute(folder))
+        end
+        local engineassets = {path.join(installdir, "assets")}
+        for _, addon in ipairs(addons) do
+            if os.isdir(path.join(addon, "assets")) then
+                table.insert(engineassets, path.join(addon, "assets"))
+            end
         end
 
         -- macOS: the libraries a binary takes from outside the system (Homebrew) are copied into engine/ and the binary
@@ -67,8 +87,7 @@ rule("game")
         end
 
         -- The engine modules (all, or those of "zigzag.modules" with what they need) and the libraries they load.
-        local modules = table.join(os.files(path.join(installdir, "lib", "*.dylib")), os.files(path.join(installdir, "lib", "*.so")),
-                                   os.files(path.join(installdir, "lib", "*.so.*")), os.files(path.join(installdir, "bin", "*.dll")))
+        local modules = modulesOf(installdir)
         local wanted = table.wrap(target:values("zigzag.modules"))
         if #wanted > 0 then
             local rows, keep = {}, {}
@@ -97,6 +116,9 @@ rule("game")
                 return rows[name] and not keep[name]
             end)
         end
+        for _, addon in ipairs(addons) do
+            table.join2(modules, modulesOf(addon))
+        end
         depend.on_changed(function ()
             os.tryrm(enginedir)
             os.mkdir(enginedir)
@@ -108,7 +130,7 @@ rule("game")
                     bundle(path.join(enginedir, path.filename(module)), module, "@loader_path/")
                 end
             end
-        end, {dependfile = target:dependfile(enginedir), files = modules, values = {installdir, outdir}, changed = not os.isdir(enginedir)})
+        end, {dependfile = target:dependfile(enginedir), files = modules, values = table.join(installdir, outdir, modules), changed = not os.isdir(enginedir)})
 
         if target:is_plat("windows") then
             os.cp(path.join(installdir, "bin", "core.dll"), outdir)  -- linked: Windows looks for it next to the executable
@@ -125,7 +147,7 @@ rule("game")
         end
 
         if loose then
-            local folders = table.join(path.join(installdir, "assets"), assets)
+            local folders = table.join(engineassets, assets)
             io.writefile(path.join(outdir, "assets.mounts"), table.concat(folders, "\n") .. "\n")
             return
         end
@@ -160,7 +182,7 @@ rule("game")
             end, {dependfile = target:dependfile(output), files = files, values = table.join(args, files), changed = not os.isfile(output)})
         end
         assert(target:name() ~= "engine", "rule game: the name engine.pack is taken, rename the target")
-        pack("engine", {path.join(installdir, "assets")})
+        pack("engine", engineassets)
         pack(target:name(), assets)
         for _, file in ipairs(os.files(path.join(outdir, "*.pack"))) do
             if not packs[path.filename(file)] then

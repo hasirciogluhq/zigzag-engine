@@ -90,6 +90,7 @@ The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care whi
 - A pack is rebuilt only when one of its files changed. `patches/` and `mods/` in the shipped folder are left alone.
 - **macOS:** the libraries the modules take from Homebrew (Assimp, SDL3, ...) are copied into `engine/` and the binaries are pointed at the copies and signed ad hoc, so the folder runs on a Mac without Homebrew. Signing with a developer identity and notarization are the game's.
 - **Linux, Windows:** the rule copies the modules but not the system's C++ runtime (Windows: the Visual C++ Redistributable). CI builds and runs a small console program this way, not a game with a window.
+- **Add-ons:** a package that brings its own modules for the engine installs the file `share/zigzag-engine/addon.txt` (its content is not read). `add_packages("zigzag-engine", "my-addon")` is then all a game writes: the shared libraries in the add-on's `lib/` (Windows: `bin/`) go into `engine/`, its `assets/` folder is mounted after the engine's or packed into `engine.pack`. `zigzag.modules` does not filter them.
 - The debug file `assets.mounts` holds paths of the build machine: never ship a debug build.
 
 The package recipe is `packages/z/zigzag-engine/xmake.lua` ([sdk.md](sdk.md)); `xmake install -o <folder>` puts everything it needs into a folder. xmake loads the files in a package's `rules/` folder by itself.

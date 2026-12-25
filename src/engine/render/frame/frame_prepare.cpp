@@ -166,8 +166,9 @@ std::optional<uint32_t> CRenderSystem::lodIn(const FrameItem_t& item, size_t cul
 }
 
 // The item with the mesh of that LOD, or of the nearest finer one that can stand in for the base mesh.
-ViewItem_t CRenderSystem::viewItem(uint32_t index, uint32_t lod) const {
+ViewItem_t CRenderSystem::viewItem(uint32_t index, uint32_t culledLod) const {
     const FrameItem_t& item = m_items[index];
+    const uint32_t lod = m_pickedLods.empty() || m_pickedLods[index] == kLodByDistance ? culledLod : m_pickedLods[index];
     const GpuMesh_t* base = item.fullscreen ? nullptr : m_meshes.find(item.mesh);
     if (base == nullptr) {
         return {.item = index};
@@ -191,9 +192,36 @@ void CRenderSystem::selectViewItems() {
     m_viewItems.clear();
     m_viewItemRanges.assign(m_cullViews.size(), {});
     for (size_t index = 0; index < m_views.size(); ++index) {
+        pickLods(index);
         selectColorItems(index);
         for (size_t s = 0; s < m_views[index].lighting.shadowViews.size(); ++s) {
             selectShadowItems(index, m_firstShadowCullView[index] + s);
+        }
+    }
+}
+
+// One call for all draws of the view, never one per object.
+void CRenderSystem::pickLods(size_t viewIndex) {
+    m_pickedLods.clear();
+    if (m_lodPicker == nullptr || m_lodMeshes.empty()) {
+        return;
+    }
+    const View_t& view = m_views[viewIndex];
+    const auto asked = [&](const FrameItem_t& item) {
+        return item.lodCount > 0 && !item.fullscreen && ((view.desc.layerMask >> item.layer) & 1u) != 0;
+    };
+    m_lodRequests.clear();
+    for (const FrameItem_t& item : m_items) {
+        if (asked(item)) {
+            m_lodRequests.push_back({.mesh = item.mesh, .transform = &item.transform, .lodCount = item.lodCount});
+        }
+    }
+    m_lodPicker->pick({.view = view.desc.view, .projection = view.desc.projection, .eye = view.eye}, m_lodRequests);
+    m_pickedLods.assign(m_items.size(), kLodByDistance);
+    size_t next = 0;
+    for (size_t i = 0; i < m_items.size(); ++i) {
+        if (asked(m_items[i])) {
+            m_pickedLods[i] = m_lodRequests[next++].lod;
         }
     }
 }
@@ -217,8 +245,8 @@ void CRenderSystem::selectColorItems(size_t viewIndex) {
     m_stats.visible += static_cast<uint32_t>(m_viewItems.size() - first);
 }
 
-// An item the camera view shows casts the shadow of the mesh drawn there; any other one uses the shadow view's LOD.
-// Follows selectColorItems() of the same view (m_cameraItems).
+// An item the camera view shows casts the shadow of the mesh drawn there; any other one uses the shadow view's LOD, or
+// the one picked for the camera view. Follows selectColorItems() of the same view (m_cameraItems).
 void CRenderSystem::selectShadowItems(size_t viewIndex, size_t cullView) {
     const uint32_t layerMask = m_views[viewIndex].desc.layerMask;
     const size_t first = m_viewItems.size();

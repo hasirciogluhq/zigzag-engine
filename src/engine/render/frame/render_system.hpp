@@ -46,6 +46,8 @@ public:
     void destroyMesh(MeshHandle_t mesh) override;
     bool updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) override;
 
+    void setLodPicker(ILodPicker* picker) override { m_lodPicker = picker; }
+
     void beginFrame(const FrameDesc_t& frame) override;
     void setView(const ViewDesc_t& view) override;
     void submit(std::span<const DrawItem_t> items) override;
@@ -98,6 +100,7 @@ private:
     void prepareLighting();
     void cullViews();
     void selectViewItems();
+    void pickLods(size_t viewIndex);
     void selectColorItems(size_t viewIndex);
     void selectShadowItems(size_t viewIndex, size_t cullView);
     void prepareMaterials(EPassKind kind);
@@ -111,7 +114,8 @@ private:
     [[nodiscard]] std::array<const PreparedTable_t*, kDrawSlotCount> tablesOf(EPassKind kind) const;
     // The LOD visibility.dll picked for the item in that view; nullopt: culled.
     [[nodiscard]] std::optional<uint32_t> lodIn(const FrameItem_t& item, size_t cullView) const;
-    [[nodiscard]] ViewItem_t viewItem(uint32_t index, uint32_t lod) const;
+    // The item with the picker's LOD for the current camera view, otherwise with `culledLod` of lodIn().
+    [[nodiscard]] ViewItem_t viewItem(uint32_t index, uint32_t culledLod) const;
     [[nodiscard]] std::span<const ViewItem_t> itemsOf(size_t cullView) const;
 
     // the host's modules (not owned)
@@ -123,6 +127,7 @@ private:
     IPostFx* m_postfx = nullptr;
     IText* m_text = nullptr;
     IVars* m_vars = nullptr;
+    ILodPicker* m_lodPicker = nullptr;
 
     CMeshes m_meshes;
     CTargetPool m_targets;
@@ -153,6 +158,8 @@ private:
     std::vector<ViewItem_t> m_viewItems;                 // what every cull view shows, one view after another
     std::vector<ItemRange_t> m_viewItemRanges;           // per cull view
     std::vector<uint32_t> m_cameraItems;                 // scratch, per item: its entry in the camera view's range
+    std::vector<LodRequest_t> m_lodRequests;             // scratch, for m_lodPicker
+    std::vector<uint32_t> m_pickedLods;                  // per item, for the current camera view; empty: no picker
     std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> m_staticDraws;  // scratch
     size_t m_lastPreparedView = 0;
 

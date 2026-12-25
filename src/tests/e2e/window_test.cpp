@@ -656,6 +656,49 @@ TEST_F(Window, AShadowUsesTheLodOfTheCameraView) {
     EXPECT_EQ(renderer->stats().triangles, 2u);
 }
 
+// The picker's answer replaces the distance rule (LOD 0 at 5 m), in the shadow too; kLodByDistance and no picker keep it.
+TEST_F(Window, ALodPickerReplacesTheDistanceRule) {
+    struct Picker final : ILodPicker {
+        uint32_t lod = 1;
+        std::vector<LodRequest_t> seen;
+        glm::mat4 transform{0.0f};
+        glm::vec3 eye{0.0f};
+        void pick(const LodView_t& view, std::span<LodRequest_t> requests) override {
+            seen.assign(requests.begin(), requests.end());
+            eye = view.eye;
+            for (LodRequest_t& request : requests) {
+                transform = *request.transform;
+                request.lod = lod;
+            }
+        }
+    } picker;
+    const GpuTextureHandle_t into = target();
+    const std::array lods{quad()};
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    const DrawItem_t item{.mesh = box(), .material = red, .lods = lods, .visibility = object(glm::vec3{0.0f}, 1.0f, {8.0f})};
+    const DrawItem_t withoutLods{.mesh = box(), .material = red, .transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 1.5f, 0.0f})};
+    const auto triangles = [&](ILodPicker* used) {
+        renderer->setLodPicker(used);
+        EXPECT_TRUE(settle([&] {
+            renderer->setView(viewFrom(5.0f, into));
+            renderer->submit(item);
+            renderer->submit(withoutLods);
+        }));
+        return renderer->stats().triangles;
+    };
+    EXPECT_EQ(triangles(&picker), 14u);
+    ASSERT_EQ(picker.seen.size(), 1u);  // only the draw with LOD meshes
+    EXPECT_EQ(picker.seen[0].mesh, item.mesh);
+    EXPECT_EQ(picker.seen[0].lodCount, 1u);
+    EXPECT_EQ(picker.seen[0].lod, kLodByDistance);
+    EXPECT_EQ(picker.transform, item.transform);
+    EXPECT_NEAR(picker.eye.z, 5.0f, 1e-4f);
+    picker.lod = kLodByDistance;
+    EXPECT_EQ(triangles(&picker), 24u);
+    picker.lod = 1;
+    EXPECT_EQ(triangles(nullptr), 24u);
+}
+
 // A sun from the side above: the box at (0, 2, 0) shadows the ground at x = 2; the ground at x = -3 is lit.
 TEST_F(Window, ALitAndAShadowedPixelThroughTheLitMaterial) {
     const GpuTextureHandle_t into = target();

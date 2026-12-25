@@ -99,6 +99,7 @@ void CRenderSystem::shutdown() {
     m_postfx = nullptr;
     m_text = nullptr;
     m_vars = nullptr;
+    m_lodPicker = nullptr;
     m_passes = {};
     m_shadowFormat = EGpuFormat::kUndefined;
     m_viewDescs.clear();

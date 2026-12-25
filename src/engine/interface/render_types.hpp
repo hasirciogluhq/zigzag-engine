@@ -201,16 +201,44 @@ struct DrawItem_t {
     // mesh: the bind pose (identity matrices).
     std::span<const glm::mat4> bones;
     // The meshes of LOD 1, 2, ... (LOD 0 is `mesh`), at most kVisibilityMaxLods - 1; empty: always `mesh`. Every view
-    // draws the LOD visibility.dll picked for it (VisibilityObject_t::lodDistances), one beyond the list draws the
-    // last entry. A stale entry, or one whose vertex layout is not that of `mesh`, draws the next finer valid one.
+    // draws the LOD visibility.dll picked for it (VisibilityObject_t::lodDistances) or the game's ILodPicker, one beyond
+    // the list draws the last entry. A stale entry, or one whose vertex layout is not that of `mesh`, draws the next
+    // finer valid one.
     std::span<const MeshHandle_t> lods;
-    // The object's handle in the IVisibilityWorld given to initialize(). 0: never culled, always LOD 0.
+    // The object's handle in the IVisibilityWorld given to initialize(). 0: never culled, LOD 0 without a picker.
     VisibilityHandle_t visibility = 0;
     uint8_t layer = 0;       // 0..31; a view draws it when (layerMask >> layer) & 1
     bool castShadow = true;  // also needs a material that casts shadows
     // A full-screen triangle without a mesh (draw(3, 1, 0)), for materials like the built-in sky. Never culled,
     // never in shadow passes.
     bool fullscreen = false;
+};
+
+// ---------------------------------------------------------------------------
+// Another rule for the LOD of a draw than the distances of visibility.dll (IRenderer::setLodPicker)
+// ---------------------------------------------------------------------------
+struct LodView_t {
+    glm::mat4 view{1.0f};
+    glm::mat4 projection{1.0f};
+    glm::vec3 eye{0.0f};
+};
+
+inline constexpr uint32_t kLodByDistance = ~0u;  // LodRequest_t::lod: the one visibility.dll picks
+
+// A submitted draw with LOD meshes.
+struct LodRequest_t {
+    MeshHandle_t mesh;                     // DrawItem_t::mesh
+    const glm::mat4* transform = nullptr;  // valid inside pick()
+    uint32_t lodCount = 0;                 // DrawItem_t::lods: `lod` may be 0..lodCount, more is lodCount
+    uint32_t lod = kLodByDistance;         // the answer
+};
+
+class ILodPicker {
+public:
+    virtual ~ILodPicker() = default;
+    // Once per camera view inside endFrame(), with every draw of its layers that has LOD meshes, seen or not: the
+    // view's shadows use the answer too.
+    virtual void pick(const LodView_t& view, std::span<LodRequest_t> requests) = 0;
 };
 
 // World-space text through IText. Laid out in submitText(); drawn in every view that shows its layer (depth-tested,
