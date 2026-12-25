@@ -1,6 +1,6 @@
-#include "engine/render/draw_batches.hpp"
+#include "engine/render/draw/draw_batches.hpp"
 
-#include "engine/render/vertex_layouts.hpp"
+#include "engine/render/draw/vertex_layouts.hpp"
 
 #include <algorithm>
 #include <functional>

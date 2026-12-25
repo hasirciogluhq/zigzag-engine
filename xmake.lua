@@ -327,7 +327,7 @@ target("audio")
     add_packages("miniaudio")
     engine_rpath()
 
--- The drawing and 2D modules. One shape for all: src/engine/<name>/*.cpp, <NAME>_BUILD, deps and packages.
+-- The drawing and 2D modules. One shape for all: src/engine/<name>/**.cpp, <NAME>_BUILD, deps and packages.
 local function engine_module(name, deps, packages)
     target(name)
         set_kind("shared")
@@ -336,8 +336,8 @@ local function engine_module(name, deps, packages)
         add_defines(name:upper() .. "_BUILD")
         if is_gcc_like() then add_cxflags("-fvisibility=hidden") end
         add_deps(table.unpack(deps))
-        add_files("src/engine/" .. name .. "/*.cpp")
-        add_headerfiles("src/engine/" .. name .. "/*.hpp")
+        add_files("src/engine/" .. name .. "/**.cpp")
+        add_headerfiles("src/engine/" .. name .. "/**.hpp")
         add_packages(table.unpack(packages))
         engine_rpath()
     target_end()

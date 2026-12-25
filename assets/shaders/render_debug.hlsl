@@ -1,6 +1,6 @@
 // render.dll: world-space debug lines (IRenderer::submitDebugLine), drawn into the HDR target of each view with a
 // depth test and no depth write. Vertex: float3 position + float4 linear colour (LineVertex_t in
-// src/engine/render/vertex_layouts.hpp).
+// src/engine/render/draw/vertex_layouts.hpp).
 //
 // vertex b0: the view block the renderer pushes for every colour pass (MaterialViewBlock_t, i_materials.hpp; the
 // same layout as ViewUniforms_t in material_common.hlsli).
