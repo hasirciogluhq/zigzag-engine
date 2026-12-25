@@ -8,7 +8,7 @@ package("zigzag-engine")
     set_description("A game engine made of independent shared libraries behind versioned interfaces")
     set_license("Apache-2.0")
 
-    local version = "0.1.0" -- x-release-please-version
+    local version = "1.0.0-rc.1" -- x-release-please-version
     local modules = {"vars", "compression", "crypto", "secrets", "network", "replication", "engine", "world", "map",
                      "animation", "physics", "physics2d", "assets", "audio", "particles", "visibility", "platform",
                      "graphics", "shadercompiler", "shaders", "text", "draw2d", "materials", "lighting", "postfx",
