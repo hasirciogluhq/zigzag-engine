@@ -4,7 +4,7 @@
 #include "engine/interface/i_lighting.hpp"
 #include "engine/interface/i_materials.hpp"
 #include "engine/interface/render_types.hpp"
-#include "engine/render/render_resources.hpp"
+#include "engine/render/resources/meshes.hpp"
 
 #include <array>
 #include <cstdint>
@@ -41,6 +41,10 @@ struct ViewItem_t {
 // The material variants one pass is prepared for; each is its own registered material pass (vertex layout).
 enum class EDrawSlot : uint8_t { kStatic, kSkinned, kInstanced, kFullscreen };
 inline constexpr std::size_t kDrawSlotCount = 4;
+
+[[nodiscard]] constexpr std::size_t slotIndex(EDrawSlot slot) {
+    return static_cast<std::size_t>(slot);
+}
 
 // prepare() results of one material pass for one frame: the materials sorted by id, with their results.
 struct PreparedTable_t {
@@ -90,6 +94,8 @@ struct RecordContext_t {
     std::span<const LightingBinding_t> lighting;  // bound after every pipeline change (colour passes)
     RenderStats_t* stats = nullptr;
     bool shadow = false;
+    GpuTextureHandle_t sceneDepth;  // for materials that read it; invalid: they keep "very far"
+    GpuSamplerHandle_t sceneDepthSampler;
 };
 
 // Records batches into the open render pass (view block already pushed).

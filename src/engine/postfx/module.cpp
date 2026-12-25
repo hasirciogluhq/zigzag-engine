@@ -1,5 +1,5 @@
 #include "engine/interface/create_interface.hpp"
-#include "engine/postfx/post_fx.hpp"
+#include "engine/postfx/system/post_fx.hpp"
 
 namespace zigzag {
 

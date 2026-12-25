@@ -39,6 +39,12 @@ public:
     // --- meshes (an invalid handle = error, see lastError()) ---
     [[nodiscard]] virtual MeshHandle_t createMesh(const MeshDesc_t& desc) = 0;
     virtual void destroyMesh(MeshHandle_t mesh) = 0;
+    // Replaces the whole content of a dynamic mesh (MeshDesc_t::maxVertices), as often as every frame, outside a
+    // render pass. The data is copied; what the GPU still draws from is never overwritten. The sizes are the new
+    // counts, no indices: the mesh draws nothing. Draws are recorded in endFrame(), so every draw of a frame shows the
+    // last update before it. false, and the mesh unchanged: a stale handle, a static mesh, more than the mesh has room
+    // for, a size that is no whole number of vertices / indices, or indices without vertices (lastError()).
+    virtual bool updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) = 0;
 
     // --- frame ---
     virtual void beginFrame(const FrameDesc_t& frame) = 0;  // drops the views and draws of the last frame

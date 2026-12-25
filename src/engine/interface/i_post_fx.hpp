@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/interface/graphics_types.hpp"
+#include "engine/interface/sun_shadow.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -10,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
@@ -92,6 +94,9 @@ struct PostEffectDesc_t {
     // end (kAfter).
     EPostPlace place = EPostPlace::kBefore;
     std::string relativeTo = kPostTonemap;
+    // The shader also includes "postfx_sun.hlsli": the sun and its shadow atlas for the view being drawn (t6 and b2,
+    // on top of the effect's own textures and parameters), e.g. for fog that the sun lights. false: nothing is bound.
+    bool sunShadow = false;
 };
 
 enum class EPostVolumeShape : uint8_t {
@@ -132,6 +137,11 @@ struct PostRenderDesc_t {
     bool encodeSrgb = false;  // texture outputs only: write sRGB-encoded values into a non-sRGB format
     float time = 0.0f;  // seconds; film grain is a function of it (the same time gives the same grain)
     PostCamera_t camera;
+    // For effects with PostEffectDesc_t::sunShadow (IRenderer fills them): this view's sun, while the atlas still holds
+    // this view's shadows, and the matrices the depth was drawn with.
+    SunShadow_t sun;
+    glm::mat4 view{1.0f};
+    glm::mat4 projection{1.0f};
 };
 
 struct PostFxDesc_t {

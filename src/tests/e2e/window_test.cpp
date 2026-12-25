@@ -793,6 +793,490 @@ TEST_F(Window, DestroyedOrInvalidHandlesAreSkippedQuietly) {
     EXPECT_EQ(renderer->stats().triangles, 0u);
 }
 
+// --- scene depth for transparent materials ---
+
+// A red box (front face at z = 1) and a blue quad that crosses that face at x = 0 under 45 degrees: left of the line
+// the quad is -x metres in front of the face, right of it behind.
+class SceneDepth : public Window {
+protected:
+    static constexpr float kFade = 0.5f;
+
+    MaterialId_t fading(bool sceneDepth) {
+        const std::string name = sceneDepth ? "window_test_soft" : "window_test_hard";
+        MaterialTemplateId_t id = materials->findTemplate(name);
+        if (!id.valid()) {
+            MaterialTemplateDesc_t desc{.name = name};
+            desc.passes[0].shader = "test_scene_depth";
+            desc.parameters = {{.name = "base_color", .type = EMaterialParamType::kColor, .defaultValue = glm::vec4{0.0f, 0.0f, 1.0f, 1.0f}},
+                               {.name = "fade_distance", .defaultValue = glm::vec4{kFade}}};
+            desc.state = {.blend = EGpuBlend::kAlpha, .depthWrite = false, .cull = EGpuCullMode::kNone,
+                          .queue = EMaterialQueue::kTransparent, .sceneDepth = sceneDepth};
+            id = materials->createTemplate(desc);
+            EXPECT_TRUE(id.valid()) << materials->lastError();
+        }
+        ownMaterials.push_back(materials->create(id));
+        return ownMaterials.back();
+    }
+
+    std::vector<DrawItem_t> scene(MaterialId_t quadMaterial) {
+        const glm::mat4 tilted = glm::rotate(glm::translate(glm::mat4{1.0f}, {0.0f, 0.0f, 1.0f}), glm::radians(45.0f), {0.0f, 1.0f, 0.0f});
+        return {{.mesh = quad(), .material = quadMaterial, .transform = tilted},
+                {.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .transform = glm::scale(glm::mat4{1.0f}, glm::vec3{2.0f})}};
+    }
+
+    // The pixel that shows a world position in a view with an explicit rectangle.
+    static Pixel_t shown(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, const glm::vec3& at) {
+        const glm::vec4 clip = view.projection * view.view * glm::vec4{at, 1.0f};
+        const float u = clip.x / clip.w * 0.5f + 0.5f;
+        const float v = 0.5f - clip.y / clip.w * 0.5f;
+        return pixel(pixels, targetWidth, view.x + static_cast<uint32_t>(u * static_cast<float>(view.width)),
+                     view.y + static_cast<uint32_t>(v * static_cast<float>(view.height)));
+    }
+
+    // Blue of the quad `gap` metres in front of the box face (gap < 0: behind it).
+    static int blueAt(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, float gap) {
+        return shown(pixels, targetWidth, view, {-gap, 0.0f, 1.0f + gap}).b;
+    }
+
+    static void expectSoft(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, int tolerance) {
+        EXPECT_NEAR(blueAt(pixels, targetWidth, view, 0.1f), 51, tolerance);    // 0.1 / kFade
+        EXPECT_NEAR(blueAt(pixels, targetWidth, view, 0.25f), 128, tolerance);  // 0.25 / kFade
+        EXPECT_GT(blueAt(pixels, targetWidth, view, 0.7f), 250);
+        EXPECT_LT(blueAt(pixels, targetWidth, view, -0.2f), 5);  // the depth test stays
+    }
+};
+
+TEST_F(SceneDepth, ATransparentQuadFadesWhereItMeetsTheOpaqueBox) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    expectSoft(graphics->readTexture(into), 256, view, 12);
+    EXPECT_EQ(renderer->stats().passes, 3u);  // opaque, linear depth, transparent
+    EXPECT_EQ(renderer->stats().drawCalls, 3u);
+    EXPECT_EQ(renderer->stats().batches, 2u);
+}
+
+TEST_F(SceneDepth, WithoutTheFlagTheQuadIsCutHardInOnePass) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(false));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    EXPECT_GT(blueAt(pixels, 256, view, 0.1f), 250);
+    EXPECT_LT(blueAt(pixels, 256, view, -0.1f), 5);
+    EXPECT_EQ(renderer->stats().passes, 1u);
+    EXPECT_EQ(renderer->stats().drawCalls, 2u);
+}
+
+// Two rectangles of one target (perspective and orthographic, different sizes) and a third view into another texture.
+TEST_F(SceneDepth, ViewsOfDifferentSizesEachReadTheirOwnDepth) {
+    const GpuTextureHandle_t shared = target(400, 256);
+    const GpuTextureHandle_t other = target(180, 180);
+    ViewDesc_t left = frontView(shared);
+    left.width = left.height = 256;
+    ViewDesc_t right = viewFrom(4.0f, shared);
+    right.x = 256;
+    right.y = 40;
+    right.width = right.height = 144;
+    right.projection = glm::orthoRH_ZO(-1.5f, 1.5f, -1.5f, 1.5f, 0.5f, 30.0f);
+    ViewDesc_t third = viewFrom(3.5f, other);
+    third.width = third.height = 180;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(left);
+        renderer->setView(right);
+        renderer->setView(third);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    EXPECT_EQ(renderer->stats().passes, 9u);
+    const std::vector<std::byte> pixels = graphics->readTexture(shared);
+    expectSoft(pixels, 400, left, 12);
+    expectSoft(pixels, 400, right, 16);
+    expectSoft(graphics->readTexture(other), 180, third, 12);
+}
+
+TEST_F(SceneDepth, TheFadeIsTheSameWithRenderScale) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    for (const float scale : {0.5f, 2.0f}) {
+        ASSERT_TRUE(vars->set("render_scale", scale).has_value());
+        vars->commit();
+        const bool settled = settle([&] {
+            renderer->setView(view);
+            renderer->submit(items);
+        });
+        vars->clear("render_scale", EVarSource::kUser);
+        vars->commit();
+        ASSERT_TRUE(settled) << renderer->lastError();
+        SCOPED_TRACE(scale);
+        expectSoft(graphics->readTexture(into), 256, view, 16);
+    }
+}
+
+// --- the sun's shadows in a post effect ---
+
+// A slanted sun over a ground with a floating box: the box centre (0, 2, 0) throws its shadow around x = 2.
+class SunShadow : public Window {
+protected:
+    static constexpr char kEffect[] = "window_test_sun";
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        // Every parameter and texture an effect may have, next to the sun's data (a repeated run finds it registered).
+        PostEffectDesc_t desc{.name = kEffect, .shader = "test_postfx_sun", .sunShadow = true};
+        for (uint32_t i = 0; i < kPostMaxParams; ++i) {
+            desc.parameters.push_back({.name = "p" + std::to_string(i), .defaultValue = i + 1 == kPostMaxParams ? 0.5f : 0.0f});
+        }
+        for (uint32_t i = 0; i < kPostMaxTextures; ++i) {
+            desc.parameters.push_back({.name = "t" + std::to_string(i), .type = EPostParamType::kTexture, .defaultValue = GpuTextureHandle_t{}});
+        }
+        std::ignore = postfx->registerEffect(desc);
+        stack = postfx->createStack();
+        ASSERT_TRUE(postfx->setEnabled(stack, kEffect, true)) << postfx->lastError();
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        Window::TearDown();
+    }
+
+    void addSun(bool castsShadows) {
+        lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, 0.0f},
+                                           .color = glm::vec3{0.5f}, .intensity = 1.0f, .castsShadows = castsShadows}));
+    }
+
+    std::vector<DrawItem_t> scene() {
+        const MaterialId_t white = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+        return {{.mesh = plane(6.0f), .material = white},
+                {.mesh = box(), .material = white, .transform = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 2.0f, 0.0f})}};
+    }
+
+    // Straight down onto (x, 0, 0) from `height`.
+    ViewDesc_t above(GpuTextureHandle_t into, float x, float height, uint32_t size) const {
+        return {.view = glm::lookAtRH(glm::vec3{x, height, 0.0f}, glm::vec3{x, 0.0f, 0.0f}, glm::vec3{0.0f, 0.0f, -1.0f}),
+                .projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 100.0f),
+                .target = into, .width = size, .height = size, .postStack = stack};
+    }
+
+    // The pixel that shows the ground at (x, 0, 0).
+    static Pixel_t groundAt(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, float x) {
+        const glm::vec4 clip = view.projection * view.view * glm::vec4{x, 0.0f, 0.0f, 1.0f};
+        const float u = clip.x / clip.w * 0.5f + 0.5f;
+        return pixel(pixels, targetWidth, view.x + static_cast<uint32_t>(u * static_cast<float>(view.width)), view.y + view.height / 2);
+    }
+
+    // The box spans x +-0.5 and y 1.5..2.5, so its shadow covers x = 1..3 of the ground.
+    static void expectShadowOnlyAtTwo(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view) {
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 2.0f).r, 0);
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 3.4f).r, 255);
+        EXPECT_EQ(groundAt(pixels, targetWidth, view, 0.75f).r, 255);
+    }
+
+    PostStackId_t stack;
+};
+
+TEST_F(SunShadow, APostEffectTellsLitFromShadowed) {
+    addSun(true);
+    const GpuTextureHandle_t into = target(128, 128);
+    const ViewDesc_t view = above(into, 0.0f, 10.0f, 128);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    expectShadowOnlyAtTwo(pixels, 128, view);
+    const Pixel_t p = groundAt(pixels, 128, view, 3.2f);
+    EXPECT_NEAR(p.g, 90, 2);   // 0.5 * sin 45
+    EXPECT_NEAR(p.b, 128, 2);  // the effect's own last parameter and last texture still arrive
+}
+
+// The atlas is shared: each view must get its own cascades. Different cameras, sizes and targets in one frame.
+TEST_F(SunShadow, TwoViewsInOneFrameEachGetTheirOwn) {
+    addSun(true);
+    const GpuTextureHandle_t shared = target(256, 128);
+    const GpuTextureHandle_t other = target(96, 96);
+    const ViewDesc_t first = above(shared, 0.0f, 10.0f, 128);
+    ViewDesc_t second = above(shared, 2.0f, 30.0f, 100);
+    second.x = 140;
+    second.y = 20;
+    const ViewDesc_t third = above(other, 1.5f, 6.0f, 96);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        for (const ViewDesc_t& view : {first, second, third}) {
+            renderer->setView(view);
+        }
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(shared);
+    expectShadowOnlyAtTwo(pixels, 256, first);
+    expectShadowOnlyAtTwo(pixels, 256, second);
+    expectShadowOnlyAtTwo(graphics->readTexture(other), 96, third);
+}
+
+TEST_F(SunShadow, ASunWithoutShadowsLightsEverything) {
+    addSun(false);
+    const GpuTextureHandle_t into = target(128, 128);
+    const ViewDesc_t view = above(into, 0.0f, 10.0f, 128);
+    const std::vector<DrawItem_t> items = scene();
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const Pixel_t p = groundAt(graphics->readTexture(into), 128, view, 2.0f);
+    EXPECT_EQ(p.r, 255);
+    EXPECT_NEAR(p.g, 90, 2);
+}
+
+// --- dynamic meshes ---
+
+class DynamicMesh : public Window {
+protected:
+    struct Geometry_t {
+        std::vector<Vertex_t> vertices;
+        std::vector<uint32_t> indices;
+    };
+
+    static constexpr uint32_t kColumns = 8;
+
+    static void addQuad(Geometry_t& out, const glm::vec3& low, const glm::vec3& high) {
+        const auto first = static_cast<uint32_t>(out.vertices.size());
+        const glm::vec3 normal{0.0f, 0.0f, 1.0f};
+        out.vertices.push_back({.position = low, .normal = normal});
+        out.vertices.push_back({.position = {high.x, low.y, low.z}, .normal = normal});
+        out.vertices.push_back({.position = high, .normal = normal});
+        out.vertices.push_back({.position = {low.x, high.y, low.z}, .normal = normal});
+        for (const uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) {
+            out.indices.push_back(first + corner);
+        }
+    }
+
+    // The middle of column c on the plane z = 0 of frontView().
+    static float columnX(uint32_t c) { return -2.45f + 0.7f * static_cast<float>(c); }
+
+    // The first `count` columns, each its own quad.
+    static Geometry_t columns(uint32_t count) {
+        Geometry_t out;
+        for (uint32_t c = 0; c < count; ++c) {
+            addQuad(out, {columnX(c) - 0.3f, -1.0f, 0.0f}, {columnX(c) + 0.3f, 1.0f, 0.0f});
+        }
+        return out;
+    }
+
+    static Geometry_t boxAt(const glm::vec3& center) {
+        const MeshData_t data = makeBoxMesh("dynamic box");
+        Geometry_t out{.vertices = data.vertices, .indices = data.indices};
+        for (Vertex_t& vertex : out.vertices) {
+            vertex.position += center;
+        }
+        return out;
+    }
+
+    MeshHandle_t dynamicMesh(uint32_t maxVertices, uint32_t maxIndices, EVertexLayout layout = EVertexLayout::kPosNormalUv,
+                             EIndexType indexType = EIndexType::kUint32) {
+        const MeshHandle_t mesh = renderer->createMesh(
+            {.debugName = "dynamic", .layout = layout, .indexType = indexType, .maxVertices = maxVertices, .maxIndices = maxIndices});
+        EXPECT_TRUE(mesh.valid()) << renderer->lastError();
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    static bool update(MeshHandle_t mesh, const Geometry_t& geometry) {
+        return renderer->updateMesh(mesh, std::as_bytes(std::span{geometry.vertices}), std::as_bytes(std::span{geometry.indices}));
+    }
+
+    // The same geometry in the skinned layout with 16-bit indices.
+    static bool updateSkinned(MeshHandle_t mesh, const Geometry_t& geometry) {
+        std::vector<anim::SkinnedVertex_t> vertices;
+        for (const Vertex_t& vertex : geometry.vertices) {
+            vertices.push_back({.position = vertex.position, .normal = vertex.normal, .uv = vertex.uv, .joints = {0, 0, 0, 0},
+                                .weights = {1.0f, 0.0f, 0.0f, 0.0f}});
+        }
+        const std::vector<uint16_t> indices(geometry.indices.begin(), geometry.indices.end());
+        return renderer->updateMesh(mesh, std::as_bytes(std::span{vertices}), std::as_bytes(std::span{indices}));
+    }
+
+    static void expectColumns(const std::vector<std::byte>& pixels, uint32_t count) {
+        for (uint32_t c = 0; c < kColumns; ++c) {
+            const int red = pixelAt(pixels, 5.0f, columnX(c), 0.0f).r;
+            EXPECT_TRUE(c < count ? red > 240 : red < 10) << "column " << c << " of " << count << ": " << red;
+        }
+    }
+};
+
+// Every frame draws into its own texture and nothing is read before the last one, so a frame whose data was
+// overwritten while the GPU still read it shows the wrong columns.
+TEST_F(DynamicMesh, AHundredFramesEachShowTheirOwnUpdate) {
+    constexpr uint32_t kFrames = 100;
+    const MeshHandle_t mesh = dynamicMesh(kColumns * 4, kColumns * 6);
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    std::vector<GpuTextureHandle_t> images;
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        images.push_back(target());
+    }
+    ASSERT_TRUE(update(mesh, columns(1)));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(images[0]));
+        renderer->submit({.mesh = mesh, .material = red});
+    }));
+    const auto countOf = [](uint32_t i) { return i * 7 % (kColumns + 1); };  // grows, shrinks and is empty by turns
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        ASSERT_TRUE(update(mesh, columns(countOf(i)))) << renderer->lastError();
+        frame([&] {
+            renderer->setView(frontView(images[i]));
+            renderer->submit({.mesh = mesh, .material = red});
+        });
+        EXPECT_EQ(renderer->stats().triangles, countOf(i) * 2);
+        EXPECT_EQ(renderer->stats().batches, countOf(i) == 0 ? 0u : 1u);
+    }
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        SCOPED_TRACE(i);
+        expectColumns(graphics->readTexture(images[i]), countOf(i));
+    }
+}
+
+TEST_F(DynamicMesh, RefusedUpdatesLeaveTheMeshAsItWas) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = dynamicMesh(12, 18);
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    ASSERT_TRUE(update(mesh, columns(3)));  // exactly full
+
+    const auto refused = [](MeshHandle_t handle, const Geometry_t& geometry) {
+        const bool ok = update(handle, geometry);
+        EXPECT_STRNE(renderer->lastError(), "");
+        return !ok;
+    };
+    EXPECT_TRUE(refused(mesh, columns(4)));  // over the limit
+    Geometry_t noVertices = columns(1);
+    noVertices.vertices.clear();
+    EXPECT_TRUE(refused(mesh, noVertices));
+    const std::array<std::byte, 33> ragged{};
+    EXPECT_FALSE(renderer->updateMesh(mesh, ragged, {}));
+    EXPECT_TRUE(refused(box(), columns(1)));  // static
+    EXPECT_TRUE(refused({}, columns(1)));
+    const MeshHandle_t stale = dynamicMesh(4, 6);
+    renderer->destroyMesh(stale);
+    EXPECT_TRUE(refused(stale, columns(1)));
+    EXPECT_FALSE(renderer->createMesh({.maxVertices = 4}).valid());  // room for vertices only
+
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit({.mesh = mesh, .material = red});
+    }));
+    expectColumns(graphics->readTexture(into), 3);
+}
+
+TEST_F(DynamicMesh, TheShadowFollowsTheUpdateInEveryLayout) {
+    const GpuTextureHandle_t into = target();
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, 0.0f}, .color = glm::vec3{1.0f},
+                                       .intensity = 2.0f, .castsShadows = true}));
+    const MaterialId_t white = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white};
+    ViewDesc_t view = frontView(into);  // from above, +X to the right
+    view.view = glm::lookAtRH(glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 0.0f, -1.0f});
+    for (const bool skinned : {false, true}) {
+        SCOPED_TRACE(skinned);
+        const MeshHandle_t mesh = skinned ? dynamicMesh(64, 64, EVertexLayout::kPosNormalUvSkin, EIndexType::kUint16) : dynamicMesh(64, 64);
+        // The light travels along (1, -1): a box at height 2 shadows the ground 2 metres further along x.
+        const auto brightness = [&](float casterX) {
+            const Geometry_t geometry = boxAt({casterX, 2.0f, 0.0f});
+            EXPECT_TRUE(skinned ? updateSkinned(mesh, geometry) : update(mesh, geometry)) << renderer->lastError();
+            EXPECT_TRUE(settle([&] {
+                renderer->setView(view);
+                renderer->submit(ground);
+                renderer->submit({.mesh = mesh, .material = white});
+            }));
+            const std::vector<std::byte> pixels = graphics->readTexture(into);
+            return std::pair{pixelAt(pixels, 10.0f, -3.0f, 0.0f).r, pixelAt(pixels, 10.0f, 2.0f, 0.0f).r};
+        };
+        const auto [leftLit, rightDark] = brightness(0.0f);
+        EXPECT_GT(leftLit, rightDark * 2);
+        const auto [leftDark, rightLit] = brightness(-5.0f);
+        EXPECT_GT(rightLit, leftDark * 2);
+    }
+}
+
+TEST_F(DynamicMesh, TransparentSortingFollowsTheNewVertices) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t moving = dynamicMesh(4, 6);
+    const MaterialId_t red = material("window_test_blend", {1.0f, 0.0f, 0.0f, 0.5f});
+    const MaterialId_t blue = material("window_test_blend", {0.0f, 0.0f, 1.0f, 0.5f});
+    const MeshHandle_t fixed = quad();  // z = 0
+    const auto centreWith = [&](float z) {
+        Geometry_t geometry;
+        addQuad(geometry, {-1.0f, -1.0f, z}, {1.0f, 1.0f, z});
+        EXPECT_TRUE(update(moving, geometry));
+        EXPECT_TRUE(settle([&] {
+            renderer->setView(frontView(into));
+            renderer->submit({.mesh = moving, .material = red});
+            renderer->submit({.mesh = fixed, .material = blue});
+        }));
+        return pixelAt(graphics->readTexture(into), 5.0f, 0.0f, 0.0f);
+    };
+    const Pixel_t inFront = centreWith(1.0f);
+    EXPECT_NEAR(inFront.r, 128, 6);
+    EXPECT_NEAR(inFront.b, 64, 6);
+    const Pixel_t behind = centreWith(-1.0f);
+    EXPECT_NEAR(behind.r, 64, 6);
+    EXPECT_NEAR(behind.b, 128, 6);
+}
+
+// Two views, shadows, transparency, text and lines with none of the optional features: what it costs is fixed here, so
+// a new feature cannot make every game pay for it. The picture's hash differs per device, so it is only recorded
+// (--gtest_output=json) to compare two builds on one machine.
+TEST_F(Window, ASceneWithoutOptionalFeaturesCostsTheSame) {
+    const GpuTextureHandle_t into = target(256, 256);
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, -0.5f}, .intensity = 2.0f, .castsShadows = true}));
+    lights.push_back(lighting->create({.kind = ELightKind::kPoint, .position = {1.0f, 1.0f, 2.0f}, .color = {1.0f, 0.3f, 0.1f}, .intensity = 3.0f}));
+    const MeshHandle_t mesh = box();
+    const MaterialId_t white = material("lit", {0.8f, 0.7f, 0.6f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white, .transform = glm::translate(glm::mat4{1.0f}, {0.0f, -1.0f, 0.0f})};
+    const DrawItem_t solid{.mesh = mesh, .material = white, .transform = glm::rotate(glm::mat4{1.0f}, 0.5f, {0.3f, 1.0f, 0.0f})};
+    const DrawItem_t glass{.mesh = mesh, .material = material("window_test_blend", {0.0f, 0.4f, 1.0f, 0.5f}),
+                           .transform = glm::translate(glm::mat4{1.0f}, {0.6f, 0.0f, 0.8f})};
+    ASSERT_TRUE(settle([&] {
+        ViewDesc_t left = frontView(into);
+        left.width = 128;
+        ViewDesc_t right = left;
+        right.x = 128;
+        right.height = 100;
+        renderer->setView(left);
+        renderer->setView(right);
+        for (const DrawItem_t& item : {ground, solid, glass}) {
+            renderer->submit(item);
+        }
+        renderer->submitText({.family = font, .utf8 = "HI", .height = 0.5f, .color = glm::vec4{1.0f}});
+        renderer->submitDebugLine({-3.0f, 0.5f, 0.0f}, {3.0f, 0.5f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f});
+    }));
+    uint64_t hash = 1469598103934665603ull;
+    for (const std::byte b : graphics->readTexture(into)) {
+        hash = (hash ^ std::to_integer<uint64_t>(b)) * 1099511628211ull;
+    }
+    const RenderStats_t& s = renderer->stats();
+    RecordProperty("picture", std::to_string(hash));
+    EXPECT_EQ(s.passes, 4u);  // shadow + colour, per view
+    EXPECT_EQ(s.drawCalls, 26u);
+    EXPECT_EQ(s.shadowDrawCalls, 16u);
+    EXPECT_EQ(s.triangles, 164u);
+    EXPECT_EQ(s.batches, 6u);
+}
+
 // The host begins the graphics frame: the renderer draws into it and leaves presenting to the host.
 TEST_F(Window, RendererDrawsIntoAFrameTheHostBegan) {
     const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f})};

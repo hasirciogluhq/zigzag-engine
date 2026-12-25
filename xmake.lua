@@ -142,6 +142,7 @@ target("interface")
     add_headerfiles("src/(engine/interface/*.hpp)")
     add_packages("glm", {public = true})
     if is_plat("linux") then
+        add_cxflags("-fPIC")  -- goes into every module
         add_syslinks("dl", "pthread", {public = true})
     end
 
@@ -164,6 +165,9 @@ target("host")
     add_files("src/engine/host/*.cpp")
     add_headerfiles("src/(engine/host/*.hpp)")
     add_packages("glm", {public = true})
+    if is_plat("linux") then
+        add_cxflags("-fPIC")  -- a game may put its host code in a shared library
+    end
 target_end()
 
 -- The modules of xmake/modules.lua. Each one exports CreateInterface; they do not link each other.
@@ -180,8 +184,8 @@ for _, module in ipairs(zigzag_modules) do
             if module.core then
                 add_deps("core")
             end
-            add_files("src/engine/" .. module.name .. "/*.cpp")
-            add_headerfiles("src/engine/" .. module.name .. "/*.hpp", {install = false})
+            add_files("src/engine/" .. module.name .. "/**.cpp")
+            add_headerfiles("src/engine/" .. module.name .. "/**.hpp", {install = false})
             if module.packages then
                 add_packages(table.unpack(module.packages))
             end
@@ -242,6 +246,9 @@ local function engine_test()
     set_rundir("$(projectdir)")
     add_tests("default", {rundir = os.projectdir()})
     on_install(function () end)  -- never part of an installed engine
+    if is_plat("windows") then
+        add_ldflags("/subsystem:console", {force = true})  -- the linker cannot tell when main() is in gtest_main.lib
+    end
 end
 
 if has_config("tests") then

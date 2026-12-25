@@ -1,6 +1,6 @@
 # Post effects (`postfx.dll`, `PostFx001`)
 
-The image after the scene: an ordered stack of effects per camera, from an HDR colour input (plus optional depth) into an output (a texture or this frame's swapchain image). Used by the 3D renderer and the 2D renderer alike. Interface: `src/engine/interface/i_post_fx.hpp`. Implementation: `src/engine/postfx/` (`post_fx.cpp` stacks, effects, volumes; `post_render.cpp` shaders, pipelines, targets, passes). Shaders: `assets/shaders/postfx_*.hlsl` + `postfx_common.hlsli`.
+The image after the scene: an ordered stack of effects per camera, from an HDR colour input (plus optional depth) into an output (a texture or this frame's swapchain image). Used by the 3D renderer and the 2D renderer alike. Interface: `src/engine/interface/i_post_fx.hpp`. Implementation: `src/engine/postfx/` (`system/post_fx.cpp` stacks, effects, volumes; `render/post_render.cpp` shaders, pipelines, targets, passes). Shaders: `assets/shaders/postfx_*.hlsl` + `postfx_common.hlsli`.
 
 It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile. **`render.dll` does not use it yet**: the old bloom / tonemap / vignette still live in its post pass until the renderer is rewritten on top of this module (phase 3e).
 
@@ -74,6 +74,35 @@ The game writes `shaders/underwater.hlsl`: it includes `postfx_common.hlsli` and
 
 A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU. Limits: `kPostMaxParams` (31) non-texture and `kPostMaxTextures` (4) texture parameters. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
 
+### The sun's shadows in an effect
+
+With `.sunShadow = true` an effect also gets the sun of the view being drawn and its shadow atlas, e.g. for fog that the sun lights. The shader includes `postfx_sun.hlsli`:
+
+| Name | What |
+| --- | --- |
+| `postWorldPosition(uv, depth)` | World position of a depth buffer value |
+| `postSunLit(position)` | 1 where the sun reaches a world position, 0 in shadow (one tap; lit past `shadow_distance`) |
+| `postSunStoredDepth(atlasUv)` | The atlas as plain depth |
+| `postSunDirection`, `postSunColor` | `xyz` the direction the light travels, `w` cascades (0: no shadow); `rgb` linear colour times intensity, `w` 1 / atlas size |
+| `postSunMatrices`, `postSunRects`, `postSunSplits`, `postSunBias` | Per cascade: world → atlas uv + depth, atlas rectangle, far view depth, depth bias |
+
+```hlsl
+#include "postfx_common.hlsli"
+#include "postfx_sun.hlsli"
+
+float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
+    float3 eye = postWorldPosition(input.uv, 0.0);
+    float3 surface = postWorldPosition(input.uv, sampleDepth(input.uv));
+    float lit = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        lit += postSunLit(lerp(eye, surface, (i + 0.5) / 16.0)) / 16.0;
+    }
+    return postOutput(float4(sampleInput(input.uv).rgb + postSunColor.rgb * lit * postParams[0].x, 1.0));
+}
+```
+
+It uses `t6` and `b2`, so the 4 textures and 31 parameters stay the effect's own. The atlas is shared by all views; the renderer runs a view's effects before it draws the next view's shadows, so the data always belongs to that view and frame. Who calls `IPostFx::render` without the renderer fills `PostRenderDesc_t::sun`, `view` and `projection`; without them the effect sees no sun (colour 0, everything lit). Nothing is bound for an effect without the flag.
+
 ## Volumes
 
 ```cpp
@@ -103,4 +132,4 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 ## Tests
 
-`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy.
+`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy. `SunShadow` in `window_test.cpp` (needs a display): a lit and a shadowed point through the renderer, also with several views in one frame, and a sun without shadows.

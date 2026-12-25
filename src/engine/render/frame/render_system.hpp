@@ -5,9 +5,13 @@
 #include "engine/interface/i_materials.hpp"
 #include "engine/interface/i_renderer.hpp"
 #include "engine/render/api.hpp"
-#include "engine/render/draw_batches.hpp"
-#include "engine/render/lines_text.hpp"
-#include "engine/render/render_resources.hpp"
+#include "engine/render/draw/draw_batches.hpp"
+#include "engine/render/frame/scene_depth.hpp"
+#include "engine/render/overlay/debug_lines.hpp"
+#include "engine/render/overlay/world_text.hpp"
+#include "engine/render/resources/dynamic_buffer.hpp"
+#include "engine/render/resources/meshes.hpp"
+#include "engine/render/resources/target_pool.hpp"
 
 #include <array>
 #include <optional>
@@ -24,6 +28,8 @@ namespace zigzag {
 //   (instances, lines, text) -> per view:
 //   shadow views into lighting's atlas, lighting->upload, the colour pass into a pooled HDR + depth target, postfx
 //   into the view's output.
+// render_system.cpp: lifecycle, meshes, submission. frame_prepare.cpp: the CPU side of endFrame (views, lights,
+// culling, materials, batches). frame_record.cpp: endFrame and the passes it records.
 class RENDER_API CRenderSystem final : public IRenderer {
 public:
     CRenderSystem() = default;
@@ -38,6 +44,7 @@ public:
 
     [[nodiscard]] MeshHandle_t createMesh(const MeshDesc_t& desc) override;
     void destroyMesh(MeshHandle_t mesh) override;
+    bool updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) override;
 
     void beginFrame(const FrameDesc_t& frame) override;
     void setView(const ViewDesc_t& view) override;
@@ -71,6 +78,11 @@ private:
     };
 
     enum class EPassKind : uint8_t { kColor, kShadow };
+    static constexpr size_t kColor = static_cast<size_t>(EPassKind::kColor);
+    static constexpr size_t kShadow = static_cast<size_t>(EPassKind::kShadow);
+
+    static constexpr char kVarScale[] = "render_scale";
+    static constexpr char kVarInstancing[] = "render_instancing";
 
     // The part of m_viewItems one cull view owns.
     struct ItemRange_t {
@@ -114,6 +126,7 @@ private:
 
     CMeshes m_meshes;
     CTargetPool m_targets;
+    CSceneDepth m_sceneDepth;
     CDynamicBuffer m_instanceBuffer;
     CDebugLines m_lines;
     CWorldText m_worldText;

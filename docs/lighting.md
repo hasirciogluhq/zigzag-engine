@@ -2,7 +2,7 @@
 
 Lights and shadows for the 3D renderer: the light set, light culling into clusters, the shadow views the renderer must draw and the shadow atlas they go into, the environment (ambient, sky, fog, reflection probe data) and the GPU data lit shaders read. Lighting **never draws a mesh**: it tells the renderer what to draw and what to bind.
 
-Interface: `src/engine/interface/i_lighting.hpp`. Implementation: `src/engine/lighting/` (`module.cpp`, `lighting_math.hpp`). Shader side: `assets/shaders/lighting.hlsli`. Tests: `src/tests/e2e/lighting_test.cpp`.
+Interface: `src/engine/interface/i_lighting.hpp`. Implementation: `src/engine/lighting/` (`system/`: the class, its shadow views and clusters; `math/lighting_math.hpp`). Shader side: `assets/shaders/lighting.hlsli`. Tests: `src/tests/e2e/lighting_test.cpp`.
 
 ## Wiring
 
@@ -70,7 +70,7 @@ Included in the fragment stage of lit shaders (it guards itself and declares fra
 | `t8 / s8 space2` | shadow atlas + comparison sampler | kTexture, slot 8 |
 | `t9, t10, t11 space2` | lights, cluster ranges, light index list (storage buffers) | kStorageBuffer, slots 0, 1, 2 |
 
-t9 is reserved for an environment texture (not used yet) and t10..t15 are lighting's. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register (t8 today); when an environment texture arrives they move to t10..t12 inside `lighting.hlsli` only. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `module.cpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
+t9 is reserved for an environment texture (not used yet) and t10..t15 are lighting's. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register (t8 today); when an environment texture arrives they move to t10..t12 inside `lighting.hlsli` only. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `system/lighting_system.hpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
 
 Functions (stable):
 
@@ -82,6 +82,20 @@ Functions (stable):
 | `evaluateSky(direction)` | Sky gradient + the first directional light's glow and disc |
 | `lightingAmbient(normal)` | The ambient colour |
 | `lightingShadow(index, position, normal, ndl)` / `lightingSunShadow(position, normal)` | One shadow view / the sun's cascaded shadow; 1 lit, 0 shadowed |
+| `lightingShadowPosition(index, position)` | Where a world position lies in shadow view `index`: atlas uv and depth |
+| `lightingShadowDepth(atlasUv)` | The depth stored in the atlas there, without comparison or filtering (1: nothing drawn) |
+
+The last two are for a game's own shadow filter, e.g. the blocker search of soft shadows (PCSS). They read the same `t8` binding as the comparison and cost nothing when unused. Keep the taps inside `lightingShadows[index].rect`:
+
+```hlsl
+int cascade = (int)lightingDirectional[0].coneShadow.z;            // the sun's first shadow view, -1: none
+float3 uvz = lightingShadowPosition(cascade, position);
+float4 rect = lightingShadows[cascade].rect;
+float blocker = lightingShadowDepth(clamp(uvz.xy + offset, rect.xy, rect.zw - lightingShadowParams.x));
+bool blocked = blocker < uvz.z - lightingShadows[cascade].params.x;
+```
+
+`LightingFrame_t::sun` (`SunShadow_t`, `sun_shadow.hpp`) hands the sun's direction, colour, cascade matrices, rectangles, splits and biases to readers outside a lit shader; the renderer passes it to post effects (`PostEffectDesc_t::sunShadow`, `docs/postfx.md`). It is valid until the next view's shadows are drawn into the atlas.
 
 `position` is world space, `normal` the normalized geometric normal (the anti-acne offset is applied inside), `view` points from the surface to the camera. Results are linear HDR radiance without fog.
 
@@ -100,4 +114,4 @@ Read at each `prepare`; a change of the atlas size or light capacity recreates t
 
 ## Tests
 
-No display: cluster index vs the cluster boxes, clusters equal a brute-force sphere / box test, cascade splits cover near..distance without gaps, cascade matrices hold their slice's corners and move by whole texels under small camera moves, atlas packing (no overlaps, inside the atlas, groups whole), light limit and shadow placement by priority, frustum culling of lights, stale handles, per-frame lights, variables, environment / fog hand-over. With a GPU (skipped without one): buffers and bindings, and a picture with `assets/shaders/test_lighting.hlsl`: a sun-lit pixel, a pixel shadowed by a roof drawn only into the atlas, and a pixel reddened by a clustered point light.
+No display: cluster index vs the cluster boxes, clusters equal a brute-force sphere / box test, cascade splits cover near..distance without gaps, cascade matrices hold their slice's corners and move by whole texels under small camera moves, atlas packing (no overlaps, inside the atlas, groups whole), light limit and shadow placement by priority, frustum culling of lights, stale handles, per-frame lights, variables, environment / fog hand-over. With a GPU (skipped without one): buffers and bindings, and a picture with `assets/shaders/test_lighting.hlsl`: a sun-lit pixel, a pixel shadowed by a roof drawn only into the atlas, and a pixel reddened by a clustered point light; and with `test_shadow_atlas.hlsl` the stored depth (`Load`) next to the comparison in one shader.

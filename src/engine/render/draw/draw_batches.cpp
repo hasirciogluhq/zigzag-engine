@@ -1,6 +1,6 @@
-#include "engine/render/draw_batches.hpp"
+#include "engine/render/draw/draw_batches.hpp"
 
-#include "engine/render/vertex_layouts.hpp"
+#include "engine/render/draw/vertex_layouts.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -87,6 +87,9 @@ BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t
         if (!item.fullscreen && mesh == nullptr) {
             continue;  // stale mesh: not drawn, not counted
         }
+        if (mesh != nullptr && mesh->indexCount == 0) {
+            continue;  // a dynamic mesh that is empty now
+        }
         const bool skinned = mesh != nullptr && mesh->layout == EVertexLayout::kPosNormalUvSkin;
         const EDrawSlot slot = item.fullscreen ? EDrawSlot::kFullscreen : skinned ? EDrawSlot::kSkinned : EDrawSlot::kStatic;
         const PreparedTable_t* table = input.tables[static_cast<size_t>(slot)];
@@ -168,6 +171,9 @@ void recordBatches(const RecordContext_t& context, std::span<const Batch_t> batc
             }
             for (const MaterialTextureBinding_t& texture : material.textures) {
                 graphics.bindTexture(texture.stage, texture.slot, texture.texture, texture.sampler);
+            }
+            if (material.sceneDepth && context.sceneDepth.valid()) {
+                graphics.bindTexture(EShaderStage::kFragment, kMaterialSceneDepthSlot, context.sceneDepth, context.sceneDepthSampler);
             }
             boundMaterial = batch.material;
         }

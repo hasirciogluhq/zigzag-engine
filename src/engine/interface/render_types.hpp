@@ -144,6 +144,10 @@ struct MeshDesc_t {
     std::span<const std::byte> vertexData;
     EIndexType indexType = EIndexType::kUint32;
     std::span<const std::byte> indexData;
+    // Both set: a dynamic mesh with room for this many, changed with IRenderer::updateMesh(). It may start empty.
+    // Both 0: a static mesh.
+    uint32_t maxVertices = 0;
+    uint32_t maxIndices = 0;
 };
 
 // Builds a MeshDesc_t from typed vertex / index arrays. E.g.: makeMeshDesc<Vertex_t, uint32_t>("box", v, i)

@@ -5,7 +5,7 @@
 //          b1  TextAxes_t: the camera's right and up in world space (billboards)
 // fragment t0  the atlas page (R8: coverage, or a signed distance field with 0.5 at the edge)
 //          b1  TextPage_t: x = 1 for an SDF page
-// Vertex (TextVertex_t in src/engine/render/vertex_layouts.hpp):
+// Vertex (TextVertex_t in src/engine/render/draw/vertex_layouts.hpp):
 //   world = anchor.xyz + (right * offsetUv.x + up * offsetUv.y) * anchor.w
 
 struct TextIn_t {

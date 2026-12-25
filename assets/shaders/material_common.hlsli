@@ -4,7 +4,7 @@
 //   vertex   b0 view (renderer)    b1 object (renderer)    b2 bones (renderer, ZIGZAG_SKINNED)
 //   fragment b0 view (renderer)    b1 material parameters (materials.dll, declared by each shader file)
 //            b2 lights (3D: lighting.hlsli, 2D: material_light2d.hlsli)
-//            t0..t7 material textures, t8.. lighting.dll
+//            t0..t7 material textures (ZIGZAG_SCENE_DEPTH: t7 is the scene depth), t8.. lighting.dll
 #ifndef ZIGZAG_MATERIAL_COMMON_HLSLI
 #define ZIGZAG_MATERIAL_COMMON_HLSLI
 
@@ -122,6 +122,28 @@ MeshOut_t meshVertex(MeshVertexIn_t input) {
     output.normal = normalize(n);
     output.uv = input.uv;
     return output;
+}
+#endif
+
+// Only for templates with MaterialRenderState_t::sceneDepth (transparent and overlay queues): the depth of the opaque
+// scene of the same view. Distances are view depth: metres from the camera plane, along the view direction.
+#if defined(ZIGZAG_FRAGMENT) && defined(ZIGZAG_SCENE_DEPTH)
+Texture2D<float4> sceneDepthTexture : ZIGZAG_MATERIAL_TEXTURE(7);
+SamplerState sceneDepthSampler : ZIGZAG_MATERIAL_SAMPLER(7);
+
+// The opaque scene at this pixel (SV_Position of the fragment). Very far when the pass has no scene depth (2D).
+float sceneDepth(float4 svPosition) {
+    return sceneDepthTexture.SampleLevel(sceneDepthSampler, svPosition.xy * viewport.zw, 0.0).r;
+}
+
+// The view depth of a world position. The third row of the matrix is the view direction, scaled.
+float viewDepth(float3 worldPosition) {
+    return dot(normalize(viewProjection[2].xyz), worldPosition - cameraPosition.xyz);
+}
+
+// 0 where the surface touches the opaque scene, 1 from `distance` metres in front of it.
+float sceneDepthFade(MeshOut_t input, float distance) {
+    return saturate((sceneDepth(input.position) - viewDepth(input.worldPosition)) / max(distance, 1e-5));
 }
 #endif
 

@@ -32,4 +32,5 @@ Header rule: `class_name.hpp` → class `CClassName`.
 ## Files
 
 - One module, one folder: `src/engine/<module>/`. An `hpp` / `cpp` pair is added only when it is really needed; a large class may be split over several `.cpp` files by subject (`platform_window.cpp`, `platform_input.cpp`).
+- A module that outgrows one flat folder gets one level of subfolders by subject. `module.cpp` (the exposed interface) and `api.hpp` stay at its root; includes name the full path (`engine/render/draw/draw_batches.hpp`). `render/`: `frame/` (the render system), `draw/` (batches, vertex layouts), `overlay/` (debug lines, world text), `resources/` (meshes, buffers, targets, shader pairs). `materials/`: `system/` (instances, pipelines), `templates/` (built-in templates, validation), `files/` (material files). `lighting/`: `system/` (the class: lights, shadow views, clusters), `math/`. `postfx/`: `system/` (effects, stacks, volumes), `render/` (shaders, targets, passes).
 - Moving files: move first (`git mv`), then fix includes, then change code. A move is never mixed with a behaviour change.

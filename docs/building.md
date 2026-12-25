@@ -86,7 +86,7 @@ The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care whi
 | debug | Next to the executable: `engine/` (the modules) and `assets.mounts`, which names the package's and the game's asset folders. They are mounted in place: nothing is copied, an edited file is hot-reloaded |
 | any other | `build/dist/<target>-<plat>-<arch>/`: the executable, `engine/`, `engine.pack` (the engine's shaders and fonts), `<target>.pack` (everything in the asset folders). No loose assets. **This folder is what ships** |
 
-- `xmake run` starts the debug executable, or the one in the shipped folder.
+- `xmake run` starts the debug executable, or the one in the shipped folder. On macOS it starts without `DYLD_LIBRARY_PATH` (xmake sets it to the engine's lib folder, and macOS would then load our `libcompression.dylib` in place of the system's); the executable finds the engine through its rpath.
 - A pack is rebuilt only when one of its files changed. `patches/` and `mods/` in the shipped folder are left alone.
 - **macOS:** the libraries the modules take from Homebrew (Assimp, SDL3, ...) are copied into `engine/` and the binaries are pointed at the copies and signed ad hoc, so the folder runs on a Mac without Homebrew. Signing with a developer identity and notarization are the game's.
 - **Linux, Windows:** the rule copies the modules but not the system libraries they need; not run there yet.

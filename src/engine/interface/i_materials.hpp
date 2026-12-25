@@ -53,6 +53,9 @@ class IVars;
 //   fragment  b3          reserved (renderer / postfx)
 //   fragment  t0..t7      material textures, in the template's   materials.dll (prepare)
 //                         texture order (texture i = t<i>/s<i>)
+//   fragment  t7          only for a template with state.sceneDepth: the opaque scene's linear view depth (R32F),
+//                         bound by the renderer over the "very far" texture prepare() puts there. Such a
+//                         template names at most 7 textures; every other template keeps all 8
 //   fragment  t8..t15     lighting.dll (shadow atlas at t8 ...; see i_lighting.hpp)
 //   vertex    t0..        not used by materials (renderer)
 //   storage buffers       never used by materials: vertex ones belong to the renderer, fragment ones to lighting
@@ -79,6 +82,7 @@ class IVars;
 //   ZIGZAG_PASS_COLOR / ZIGZAG_PASS_DEPTH / ZIGZAG_PASS_SHADOW   the pass kind
 //   ZIGZAG_SKINNED, ZIGZAG_INSTANCED                             the variant flags
 //   ZIGZAG_ALPHA_TEST                                            the template's queue is kAlphaTest
+//   ZIGZAG_SCENE_DEPTH                                           state.sceneDepth, fragment stage of the colour pass
 //   + MaterialsDesc_t::defines (ILighting::shaderDefines()) + the template's own defines
 //
 // Colours: a kColor parameter is entered as sRGB (artist colour, like today's MaterialDesc_t::baseColor) and
@@ -107,7 +111,8 @@ using MaterialPassId_t = MaterialsHandle_t<MaterialPassTag_t>;
 inline constexpr uint32_t kMaterialMaxTextures = 8;        // t0..t7
 inline constexpr uint32_t kMaterialMaxParameters = 64;
 inline constexpr uint32_t kMaterialFirstLightingTextureSlot = 8;  // fragment t8..t15: lighting.dll
-inline constexpr uint32_t kMaterialViewSlot = 0;            // vertex and fragment
+inline constexpr uint32_t kMaterialSceneDepthSlot = 7;      // fragment, only with MaterialRenderState_t::sceneDepth
+inline constexpr uint32_t kMaterialViewSlot = 0;           // vertex and fragment
 inline constexpr uint32_t kMaterialObjectSlot = 1;          // vertex
 inline constexpr uint32_t kMaterialBoneSlot = 2;            // vertex
 inline constexpr uint32_t kMaterialParameterSlot = 1;       // fragment
@@ -205,6 +210,9 @@ struct MaterialRenderState_t {
     EGpuCullMode cull = EGpuCullMode::kBack;
     EMaterialQueue queue = EMaterialQueue::kOpaque;
     bool castShadow = true;              // false: the material is skipped in shadow passes
+    // The shader reads the depth of the opaque scene (sceneDepth() in material_common.hlsli). Only for the
+    // kTransparent and kOverlay queues, with at most 7 textures. Costs the view a full-screen pass when drawn.
+    bool sceneDepth = false;
 };
 
 // The shader of one pass: "material_lit" = shaders/material_lit.hlsl. shader == "": the template does not draw
@@ -293,6 +301,7 @@ struct PreparedMaterial_t {
     EMaterialQueue queue = EMaterialQueue::kOpaque;
     EMaterialStatus status = EMaterialStatus::kInvalid;
     bool ready = false;  // status == kReady
+    bool sceneDepth = false;  // the renderer binds its scene depth to fragment kMaterialSceneDepthSlot after `textures`
 };
 
 struct MaterialsDesc_t {

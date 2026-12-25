@@ -4,7 +4,7 @@ zigzag is a set of shared libraries. Each one does one job and is reached throug
 
 ## Source layout
 
-Include root is `src/`: `#include "engine/render/render_system.hpp"`, `#include "engine/interface/i_physics.hpp"`.
+Include root is `src/`: `#include "engine/render/frame/render_system.hpp"`, `#include "engine/interface/i_physics.hpp"`.
 
 ```
 xmake.lua            engine targets + unit_tests + e2e_tests

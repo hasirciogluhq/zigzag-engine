@@ -17,8 +17,12 @@ if(NOT TARGET zigzag::engine)
     add_library(zigzag::engine INTERFACE IMPORTED)
 
     set_target_properties(zigzag::core zigzag::interface zigzag::host PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "${ZIGZAG_ENGINE_ROOT}/include"
-        INTERFACE_COMPILE_FEATURES cxx_std_26)
+        INTERFACE_INCLUDE_DIRECTORIES "${ZIGZAG_ENGINE_ROOT}/include")
+    if(MSVC)  # CMake knows no C++26 for MSVC yet
+        target_compile_options(zigzag::engine INTERFACE /std:c++latest)
+    else()
+        target_compile_features(zigzag::engine INTERFACE cxx_std_26)
+    endif()
     if(WIN32)
         set_target_properties(zigzag::core PROPERTIES
             IMPORTED_LOCATION "${ZIGZAG_ENGINE_ROOT}/bin/core.dll"

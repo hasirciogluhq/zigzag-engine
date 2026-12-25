@@ -10,7 +10,7 @@ Interface: `src/engine/interface/i_renderer.hpp` (`IRenderer`); types: `interfac
 | How is the image finished? | `postfx.dll` (`IPostFx::render`) | [postfx.md](postfx.md) |
 | Glyphs of world-space text | `text.dll` (`IText::layout`, atlas pages) | [text.md](text.md) |
 | GPU calls | `graphics.dll` (`IGraphics`); `render.dll` never includes SDL | [graphics.md](graphics.md) |
-| Bytecode of its own two shaders | `shaders.dll` (`render_debug.hlsl`, `render_text.hlsl`) | [shaders.md](shaders.md) |
+| Bytecode of its own shaders | `shaders.dll` (`render_debug.hlsl`, `render_text.hlsl`, `render_scene_depth.hlsl`) | [shaders.md](shaders.md) |
 
 Every call across these borders takes arrays (decision 11): one `cull` for all views, one `prepare` per material pass and variant per frame, never a virtual call per object.
 
@@ -81,7 +81,17 @@ VisibilityHandle_t seen = world->add(bounds, {.lodDistances = {20.0f, 80.0f}});
 renderer->submit({.mesh = box, .material = red, .transform = model, .lods = lods, .visibility = seen});
 ```
 
-**Meshes** are geometry, so they stay here: `createMesh(MeshDesc_t)` / `destroyMesh`. Layouts follow the material slot convention (`i_materials.hpp`): `kPosNormalUv` (loc 0 position, 1 normal, 2 uv; 32 bytes, `Vertex_t`) and `kPosNormalUvSkin` (+ 3 joints as `ubyte4`, 4 weights; 52 bytes, `anim::SkinnedVertex_t`). Instanced draws add buffer 1 per instance with the model matrix columns at locations 8..11.
+**Meshes** are geometry, so they stay here: `createMesh(MeshDesc_t)` / `updateMesh` / `destroyMesh`. Layouts follow the material slot convention (`i_materials.hpp`): `kPosNormalUv` (loc 0 position, 1 normal, 2 uv; 32 bytes, `Vertex_t`) and `kPosNormalUvSkin` (+ 3 joints as `ubyte4`, 4 weights; 52 bytes, `anim::SkinnedVertex_t`). Instanced draws add buffer 1 per instance with the model matrix columns at locations 8..11.
+
+**Dynamic meshes** (trails, ropes, cloth, generated ground): `maxVertices` and `maxIndices` in the description reserve room, `updateMesh` replaces the whole content, every frame if needed. Every layout and index type works, in the colour and the shadow pass.
+
+```cpp
+MeshDesc_t desc{.debugName = "trail", .maxVertices = 1024, .maxIndices = 4096};  // may start empty
+MeshHandle_t trail = renderer->createMesh(desc);
+renderer->updateMesh(trail, std::as_bytes(std::span{vertices}), std::as_bytes(std::span{indices}));
+```
+
+The sizes of the spans are the new counts; no indices draws nothing. Too much data, a static mesh or a stale handle is refused (`false`, `lastError()`) and the mesh keeps its content. The buffers are updated with `kDiscard`, so data the GPU still reads is never overwritten. Draws are recorded in `endFrame`, so all draws of a frame show the last update before it. The centre used to sort transparent draws follows the new vertices; the culling bounds are the game's, in the visibility world (`IVisibilityWorld::move`). Index values are not checked. Static meshes take the same path as before.
 
 ## The frame (`endFrame`)
 
@@ -92,6 +102,8 @@ renderer->submit({.mesh = box, .material = red, .transform = model, .lods = lods
 5. **Sort and batch** per view and per shadow view: by queue, then by the materials' sort key, material, mesh, front to back; the transparent queue back to front. A run of equal (pipeline, material, mesh) (the mesh actually drawn, so LODs never mix) becomes one instanced draw when the material's instanced variant is ready (not for transparent or skinned draws).
 6. **Upload** once, outside any pass: instance matrices, debug line vertices, text vertices and changed atlas rows.
 7. **Per view:** shadow pass (one depth pass on `frame.shadowAtlas`, per shadow view viewport + scissor = its atlas rect, view block with the shadow view's matrix) → `lighting->upload()` → colour pass (clear; view block pushed to vertex b0 and fragment b0; `bindLighting(lighting->bindings())` after every pipeline change) drawing the queues background, opaque, alpha-test, transparent, then world-space text, then debug lines, then the overlay queue → `postfx->render` into the view's output.
+
+**Scene depth:** when a view draws a material with `state.sceneDepth` ([materials.md](materials.md)), its colour pass is split: the queues before transparent, then a full-screen pass that writes the depth target as linear view depth into a pooled `R32F` texture, then a second colour pass over the same HDR and depth targets (loaded, not cleared) for the rest. The depth test of the transparent draws stays. The texture has the view's HDR size, so it is right for every view, rectangle, target and `render_scale`. That is two more passes and one more draw for this view; a view without such a material is recorded exactly as before.
 
 The view block (`MaterialViewBlock_t`) carries view-projection, its inverse, camera position + time, lighting's fog (`LightingFrame_t::fog`) and the HDR target size. Object block (vertex b1) and bones (vertex b2) are pushed per draw; instanced draws read their matrices from the instance buffer.
 
@@ -111,4 +123,4 @@ The view block (`MaterialViewBlock_t`) carries view-projection, its inverse, cam
 
 ## Tests
 
-`src/tests/e2e/window_test.cpp` (skipped without a display): a suite fixture wires platform window → graphics → shadercompiler + shaders → lighting → materials, postfx, visibility, text → renderer and draws until every shader is ready (with a timeout). Pixels are read back from render-to-texture views (`IGraphics::readTexture`). Cases: backend caps, meshes by handle, a bad mesh fails with an error, initialize needs its modules, an empty frame clears, an unlit box is drawn and counted, two views in one frame land in their viewports (layer masks), a texture and the swapchain in one frame, ten equal boxes are one instanced batch, a culled object is not drawn, the coarse mesh beyond the LOD distance, two views with different LODs, instancing with mixed LODs, a LOD beyond the list, unusable LOD meshes, a shadow with the camera view's LOD, a lit and a shadowed pixel through the lit material and lighting, a transparent box blends over an opaque one, a skinned box moves with its bone, world-space text (and a billboard) draws pixels, a custom post effect changes the read-back, debug lines draw, stale handles are skipped, a frame the host began is drawn into and left open.
+`src/tests/e2e/window_test.cpp` (skipped without a display): a suite fixture wires platform window → graphics → shadercompiler + shaders → lighting → materials, postfx, visibility, text → renderer and draws until every shader is ready (with a timeout). Pixels are read back from render-to-texture views (`IGraphics::readTexture`). Cases: backend caps, meshes by handle, a bad mesh fails with an error, initialize needs its modules, an empty frame clears, an unlit box is drawn and counted, two views in one frame land in their viewports (layer masks), a texture and the swapchain in one frame, ten equal boxes are one instanced batch, a culled object is not drawn, the coarse mesh beyond the LOD distance, two views with different LODs, instancing with mixed LODs, a LOD beyond the list, unusable LOD meshes, a shadow with the camera view's LOD, a lit and a shadowed pixel through the lit material and lighting, a transparent box blends over an opaque one, a skinned box moves with its bone, world-space text (and a billboard) draws pixels, a custom post effect changes the read-back, debug lines draw, stale handles are skipped, a frame the host began is drawn into and left open, the fixed cost of a scene without optional features. `SceneDepth.*`: a transparent quad fades where it crosses an opaque box, is cut hard in one pass without the flag, three views of different sizes and projections in one frame, `render_scale` 0.5 and 2. `DynamicMesh.*`: 100 frames with an update in each, growing, shrinking, empty, over the limit, stale and static handles, both layouts and index types, the shadow of an updated mesh, transparent sorting after an update.
