@@ -45,7 +45,8 @@ task("sdk")
         local archivefile = path.join(outputdir, name .. (plat == "windows" and ".zip" or ".tar.gz"))
         os.tryrm(archivefile)
         archive.archive(archivefile, name, {curdir = outputdir, recurse = true})
-        io.writefile(archivefile .. ".sha256", hash.sha256(archivefile) .. "  " .. path.filename(archivefile) .. "\n")
+        io.writefile(archivefile .. ".sha256", hash.sha256(archivefile) .. "  " .. path.filename(archivefile) .. "\n",
+            {encoding = "binary"})  -- no \r\n on Windows: shasum would look for a file named "...zip\r"
         cprint("${green}sdk:${clear} %s", archivefile)
     end)
     set_menu {
