@@ -211,7 +211,9 @@ void CPostFx::addEffect(PostEffect_t effect, EPostPlace place, std::string_view 
     effect.uniformCount = uniforms;
     effect.shaders.resize(effect.entries.size());
     for (std::size_t i = 0; i < effect.entries.size(); ++i) {
-        loadShader(effect.shaders[i], effect.shaderFile, effect.entries[i], EShaderKind::kFragment);
+        const bool ownFile = i > 0 && i <= effect.prePasses.size() && !effect.prePasses[i - 1].shader.empty();
+        loadShader(effect.shaders[i], ownFile ? effect.prePasses[i - 1].shader : effect.shaderFile, effect.entries[i],
+                   EShaderKind::kFragment);
     }
 
     const int32_t relative = relativeTo.empty() ? -1 : findEffect(relativeTo);
@@ -439,11 +441,21 @@ bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
         fail("registerEffect '" + desc.name + "': too many parameters");
         return false;
     }
+    if (desc.prePasses.size() > kPostMaxPrePasses ||
+        std::ranges::any_of(desc.prePasses, [](const PostPassDesc_t& pass) { return pass.entry.empty(); })) {
+        fail("registerEffect '" + desc.name + "': too many pre-passes, or one without an entry");
+        return false;
+    }
 
     PostEffect_t effect;
     effect.name = desc.name;
     effect.shaderFile = desc.shader;
     effect.entries = {desc.entry};
+    for (const PostPassDesc_t& pass : desc.prePasses) {
+        effect.entries.push_back(pass.entry);
+    }
+    effect.prePasses = desc.prePasses;
+    effect.viewMatrices = desc.viewMatrices;
     effect.params = desc.parameters;
     effect.requiresDepth = desc.requiresDepth;
     effect.sunShadow = desc.sunShadow;

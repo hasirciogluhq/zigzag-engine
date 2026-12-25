@@ -64,8 +64,9 @@ inline constexpr char kPostCrt[] = "crt";
 inline constexpr char kPostVignette[] = "vignette";
 inline constexpr char kPostGrain[] = "grain";
 
-inline constexpr uint32_t kPostMaxParams = 31;   // non-texture parameters of one effect (one float4 each)
+inline constexpr uint32_t kPostMaxParams = 63;   // non-texture parameters of one effect (one float4 each)
 inline constexpr uint32_t kPostMaxTextures = 4;  // texture parameters of one effect (t2..t5)
+inline constexpr uint32_t kPostMaxPrePasses = 8;  // pre-passes of one custom effect (their images: t7..t14)
 
 // kVec4 and kColor both hold a glm::vec4; a colour is linear rgba.
 enum class EPostParamType : uint8_t { kFloat, kInt, kVec4, kColor, kTexture };
@@ -80,6 +81,19 @@ struct PostParamDesc_t {
 };
 
 enum class EPostPlace : uint8_t { kBefore, kAfter };
+
+// A pass that runs before a custom effect's own pass and draws an image for it (RGBA16F): a smaller copy of the scene, a
+// depth pyramid, a colour table. It sees the bindings of the effect itself and the images of the pre-passes before it.
+struct PostPassDesc_t {
+    std::string shader;  // "": the effect's shader file
+    std::string entry = "fragment_main";
+    // The image size. 0: the frame's input size, rounded up to a power of two when `powerOfTwo` is set, then halved
+    // `halvings` times (at least 1 pixel).
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool powerOfTwo = false;
+    uint32_t halvings = 0;
+};
 
 // A custom effect: one full-screen fragment shader. It includes "postfx_common.hlsli" and follows its bindings
 // (t0 colour, t1 depth, t2.. texture parameters, b1 the parameters as float4s in declaration order) and returns
@@ -97,6 +111,10 @@ struct PostEffectDesc_t {
     // The shader also includes "postfx_sun.hlsli": the sun and its shadow atlas for the view being drawn (t6 and b2,
     // on top of the effect's own textures and parameters), e.g. for fog that the sun lights. false: nothing is bound.
     bool sunShadow = false;
+    // Run in this order, only in a frame where the effect runs. Image n is at t<7 + n> ("postfx_passes.hlsli").
+    std::vector<PostPassDesc_t> prePasses;
+    // The shaders also include "postfx_view.hlsli": the matrices of the view being drawn (b3).
+    bool viewMatrices = false;
 };
 
 enum class EPostVolumeShape : uint8_t {
@@ -137,7 +155,7 @@ struct PostRenderDesc_t {
     bool encodeSrgb = false;  // texture outputs only: write sRGB-encoded values into a non-sRGB format
     float time = 0.0f;  // seconds; film grain is a function of it (the same time gives the same grain)
     PostCamera_t camera;
-    // For effects with PostEffectDesc_t::sunShadow (IRenderer fills them): this view's sun, while the atlas still holds
+    // For effects with PostEffectDesc_t::sunShadow or viewMatrices (IRenderer fills them): this view's sun, while the atlas still holds
     // this view's shadows, and the matrices the depth was drawn with.
     SunShadow_t sun;
     glm::mat4 view{1.0f};
@@ -195,8 +213,8 @@ public:
     // Every effect of the stack in run order (enabled or not). Empty for a stale id.
     [[nodiscard]] virtual std::vector<std::string> order(PostStackId_t stack) const = 0;
 
-    // --- custom effects. false: the name is taken, the placement names no effect, too many parameters, a default of
-    // the wrong type, or a repeated parameter name.
+    // --- custom effects. false: the name is taken, the placement names no effect, too many parameters or
+    // pre-passes, a default of the wrong type, or a repeated parameter name.
     virtual bool registerEffect(const PostEffectDesc_t& desc) = 0;
 
     // --- volumes (belong to one stack)

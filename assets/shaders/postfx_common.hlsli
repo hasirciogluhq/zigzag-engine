@@ -13,7 +13,7 @@
 #ifndef ZIGZAG_POSTFX_COMMON_HLSLI
 #define ZIGZAG_POSTFX_COMMON_HLSLI
 
-#define POSTFX_MAX_PARAMS 32
+#define POSTFX_MAX_PARAMS 64
 
 struct PostVertexOut_t {
     float4 position : SV_Position;

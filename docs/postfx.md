@@ -72,7 +72,7 @@ The game writes `shaders/underwater.hlsl`: it includes `postfx_common.hlsli` and
 | `b0` `PostFrame_t` | `postSize` (target w, h, 1/w, 1/h), `postSource` (t0's), `postTime` (time, quality, has depth, encode), `postCamera` (near, far, orthographic) |
 | `b1` `postParams[n]` | Non-texture parameters in declaration order, one float4 each (float / int in `.x`) |
 
-A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU. Limits: `kPostMaxParams` (31) non-texture and `kPostMaxTextures` (4) texture parameters. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
+A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU. Limits: `kPostMaxParams` (63) non-texture and `kPostMaxTextures` (4) texture parameters, `kPostMaxPrePasses` (8) pre-passes. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
 
 ### The sun's shadows in an effect
 
@@ -101,7 +101,24 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 }
 ```
 
-It uses `t6` and `b2`, so the 4 textures and 31 parameters stay the effect's own. The atlas is shared by all views; the renderer runs a view's effects before it draws the next view's shadows, so the data always belongs to that view and frame. Who calls `IPostFx::render` without the renderer fills `PostRenderDesc_t::sun`, `view` and `projection`; without them the effect sees no sun (colour 0, everything lit). Nothing is bound for an effect without the flag.
+It uses `t6` and `b2`, so the 4 textures and 63 parameters stay the effect's own. The atlas is shared by all views; the renderer runs a view's effects before it draws the next view's shadows, so the data always belongs to that view and frame. Who calls `IPostFx::render` without the renderer fills `PostRenderDesc_t::sun`, `view` and `projection`; without them the effect sees no sun (colour 0, everything lit). Nothing is bound for an effect without the flag.
+
+### Several passes, and the view's matrices
+
+`.prePasses` lists passes that run before the effect's own one, each into its own RGBA16F image: a depth pyramid, a smaller copy of the scene, a colour table.
+
+```cpp
+desc.prePasses = {{.entry = "fragment_table", .width = 1024, .height = 32},         // a fixed size
+                  {.entry = "fragment_half", .halvings = 1},                          // half of the input
+                  {.shader = "my_pyramid", .entry = "fragment_mip1", .powerOfTwo = true, .halvings = 2}};
+```
+
+- A pre-pass has the same bindings as the effect (`t0` is the effect's input colour, `b1` its parameters) plus the images of the pre-passes before it. `postSize` is the size of its own image. It returns the raw value, not `postOutput`.
+- `postfx_passes.hlsli` declares the images: number n is `postPass<n>` at `t7 + n`, with linear filtering (use `Load` for exact texels). An image cannot be read by the pass that draws it.
+- The images come from the pool of intermediate targets. They live for this one run of the effect, so nothing is kept between frames. When one cannot be made, the effect copies its input.
+- A disabled effect runs no pre-pass and holds no image.
+
+With `.viewMatrices = true` the shaders include `postfx_view.hlsli`: `postView`, `postProjection`, `postInverseView` (its last column is the eye) and `postInverseProjection` of the view being drawn. Who calls `IPostFx::render` without the renderer fills `PostRenderDesc_t::view` and `projection`. The fixture `assets/shaders/test_postfx_passes.hlsl` uses both.
 
 ## Volumes
 
@@ -117,7 +134,7 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 ## Targets, variables, numbers
 
-- Intermediate targets are RGBA16F at the output size (bloom levels and the depth-of-field images at half sizes and below), pooled, and freed after 8 `render` calls without use, so they follow a resize. The last effect writes straight into the output.
+- Intermediate targets are RGBA16F at the output size (bloom levels and the depth-of-field images at half sizes and below, pre-passes at the size they ask for), pooled, and freed after 8 `render` calls without use, so they follow a resize. The last effect writes straight into the output.
 - Variables (on the `IVars` given to `initialize`): `postfx_enable` (bool, on), `postfx_quality` (0..2, 1: bloom levels 3 / 5 / 7, FXAA search steps 4 / 8 / 12, depth-of-field taps 8 / 16 / 24), and `postfx_<effect>` for every built-in (bool, on: off skips the effect in every stack).
 - `stats()`: passes, effects that ran, pixels shaded and whether it copied, for the last `render`; targets and their bytes alive now.
 - Without `graphics` the module still keeps stacks and volumes and resolves them (tools, tests); `render` does nothing.

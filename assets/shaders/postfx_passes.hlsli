@@ -1,0 +1,28 @@
+// The images of a custom post effect's pre-passes, PostEffectDesc_t::prePasses (docs/postfx.md). Include it after
+// "postfx_common.hlsli". Image n is at t<7 + n> / s<7 + n> space2, linear filtering, clamp. A pre-pass sees the images of
+// the pre-passes before it; the others are white.
+#ifndef ZIGZAG_POSTFX_PASSES_HLSLI
+#define ZIGZAG_POSTFX_PASSES_HLSLI
+
+#include "postfx_common.hlsli"
+
+#ifdef ZIGZAG_FRAGMENT
+Texture2D<float4> postPass0 : register(t7, space2);
+SamplerState postPass0Sampler : register(s7, space2);
+Texture2D<float4> postPass1 : register(t8, space2);
+SamplerState postPass1Sampler : register(s8, space2);
+Texture2D<float4> postPass2 : register(t9, space2);
+SamplerState postPass2Sampler : register(s9, space2);
+Texture2D<float4> postPass3 : register(t10, space2);
+SamplerState postPass3Sampler : register(s10, space2);
+Texture2D<float4> postPass4 : register(t11, space2);
+SamplerState postPass4Sampler : register(s11, space2);
+Texture2D<float4> postPass5 : register(t12, space2);
+SamplerState postPass5Sampler : register(s12, space2);
+Texture2D<float4> postPass6 : register(t13, space2);
+SamplerState postPass6Sampler : register(s13, space2);
+Texture2D<float4> postPass7 : register(t14, space2);
+SamplerState postPass7Sampler : register(s14, space2);
+#endif
+
+#endif
