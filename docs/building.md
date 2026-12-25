@@ -89,7 +89,7 @@ The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care whi
 - `xmake run` starts the debug executable, or the one in the shipped folder. On macOS it starts without `DYLD_LIBRARY_PATH` (xmake sets it to the engine's lib folder, and macOS would then load our `libcompression.dylib` in place of the system's); the executable finds the engine through its rpath.
 - A pack is rebuilt only when one of its files changed. `patches/` and `mods/` in the shipped folder are left alone.
 - **macOS:** the libraries the modules take from Homebrew (Assimp, SDL3, ...) are copied into `engine/` and the binaries are pointed at the copies and signed ad hoc, so the folder runs on a Mac without Homebrew. Signing with a developer identity and notarization are the game's.
-- **Linux, Windows:** the rule copies the modules but not the system libraries they need; not run there yet.
+- **Linux, Windows:** the rule copies the modules but not the system's C++ runtime (Windows: the Visual C++ Redistributable). CI builds and runs a small console program this way, not a game with a window.
 - The debug file `assets.mounts` holds paths of the build machine: never ship a debug build.
 
 The package recipe is `packages/z/zigzag-engine/xmake.lua` ([sdk.md](sdk.md)); `xmake install -o <folder>` puts everything it needs into a folder. xmake loads the files in a package's `rules/` folder by itself.
@@ -100,8 +100,9 @@ The package recipe is `packages/z/zigzag-engine/xmake.lua` ([sdk.md](sdk.md)); `
 | --- | --- | --- | --- |
 | macOS | SDL3 | SDL_GPU / Metal; HLSL compiled to MSL | Built and tested here |
 | iOS | SDL3 (touch, sensors, safe area, lifecycle) | Same Metal backend and shaders | Code is written for it; not built or run yet |
-| Linux, Android | SDL3 | SDL_GPU / Vulkan; the same HLSL compiled to SPIR-V | Code is written for it; not built or run yet |
-| Windows | SDL3 | SDL_GPU / Vulkan with SPIR-V. D3D12 needs DXIL, which the shader compiler does not produce yet | Code is written for it; not built or run yet |
+| Linux | SDL3 | SDL_GPU / Vulkan; the same HLSL compiled to SPIR-V | Built and tested in CI, without a GPU: drawing is not tried yet |
+| Windows | SDL3 | SDL_GPU / Vulkan with SPIR-V. D3D12 needs DXIL, which the shader compiler does not produce yet | Built and tested in CI, without a GPU: drawing is not tried yet |
+| Android | SDL3 | Same Vulkan backend and shaders as Linux | Code is written for it; not built or run yet |
 
 What "written for it" means for the platform layer: it uses only SDL3 calls that exist on all five systems, sizes are split into points and pixels, phones get a full-screen window, the safe area, the on-screen keyboard, touch, sensors, and lifecycle events delivered immediately. See [platform.md](platform.md).
 
