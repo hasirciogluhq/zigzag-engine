@@ -73,6 +73,13 @@ end
 if not is_plat("macosx") then
     add_requireconfs("imgui.libsdl3", {override = true, system = false, configs = {shared = true}})
 end
+if is_plat("linux") then
+    -- SDL opens the window system's libraries at run time and needs only their headers to build: the system's -dev
+    -- packages (docs/building.md, "Linux").
+    for _, name in ipairs({"libx11", "libxcb", "libxext", "libxcursor", "libxfixes", "libxi", "libxrandr", "libxrender", "libxss", "wayland"}) do
+        add_requireconfs("libsdl3." .. name, "imgui.libsdl3." .. name, {override = true, system = true, configs = {shared = true}})
+    end
+end
 if has_config("tests") then
     -- `main = true` gives unit_tests its main(); e2e_tests has its own.
     add_requires("gtest", {configs = {main = true}})

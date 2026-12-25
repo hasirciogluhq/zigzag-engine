@@ -5,6 +5,10 @@
 - A C++26 compiler (the project is built with Apple Clang on macOS).
 - [xmake](https://xmake.io). It downloads and builds the libraries below on the first configure.
 
+**Linux:** SDL needs the headers of X11, Wayland and the sound systems. On Ubuntu and Debian: `sudo apt install $(cat .github/linux-packages.txt)`. They are not needed to use an SDK archive.
+
+**Windows:** run xmake from PowerShell or cmd, not from Git Bash (xmake takes that for MSYS).
+
 ## Libraries
 
 | Library | Used by | Notes |
