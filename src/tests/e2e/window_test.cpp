@@ -77,11 +77,11 @@ protected:
             return;
         }
         hasWindow = true;
-        if (!graphics->initialize({.window = platform->nativeWindow()})) {
+        vars = varsFactory->createVars();
+        if (!graphics->initialize({.window = platform->nativeWindow(), .vars = vars})) {
             setupError = std::string{"graphics: "} + graphics->lastError();
             return;
         }
-        vars = varsFactory->createVars();
         shaders->initialize({.compiler = compiler, .vars = vars, .targets = {shaderTargetOf(graphics->capabilities().shaderFormat)}});
         if (!lighting->initialize({.graphics = graphics, .shaders = shaders, .vars = vars})) {
             setupError = std::string{"lighting: "} + lighting->lastError();
@@ -1323,6 +1323,52 @@ TEST_F(Window, ASceneWithoutOptionalFeaturesCostsTheSame) {
     EXPECT_EQ(s.shadowDrawCalls, 16u);
     EXPECT_EQ(s.triangles, 164u);
     EXPECT_EQ(s.batches, 6u);
+}
+
+// graphics_gpu_times sends every pass alone: more command buffers, the same picture, the same passes.
+TEST_F(Window, MeasuringTheGpuKeepsThePicture) {
+    const GpuTextureHandle_t into = target(128, 128);
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, -0.5f}, .intensity = 2.0f, .castsShadows = true}));
+    const MaterialId_t white = material("lit", {0.8f, 0.7f, 0.6f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white, .transform = glm::translate(glm::mat4{1.0f}, {0.0f, -1.0f, 0.0f})};
+    const DrawItem_t solid{.mesh = box(), .material = white, .transform = glm::rotate(glm::mat4{1.0f}, 0.5f, {0.3f, 1.0f, 0.0f})};
+    const auto scene = [&] {
+        renderer->setView(frontView(into));
+        renderer->submit(ground);
+        renderer->submit(solid);
+    };
+    const auto commandBuffersOfAFrame = [&] {
+        const uint32_t before = graphics->stats().commandBuffers;
+        frame(scene);
+        return graphics->stats().commandBuffers - before;
+    };
+    ASSERT_TRUE(settle(scene));
+    EXPECT_EQ(commandBuffersOfAFrame(), 1u);
+    EXPECT_TRUE(graphics->gpuTimes().empty());
+    const uint32_t passes = renderer->stats().passes;
+    const std::vector<std::byte> picture = graphics->readTexture(into);
+
+    ASSERT_TRUE(vars->set("graphics_gpu_times", true).has_value());
+    vars->commit();
+    const uint32_t sent = commandBuffersOfAFrame();
+    const std::vector<GpuPassTime_t> times{std::from_range, graphics->gpuTimes()};
+    const std::vector<std::byte> measured = graphics->readTexture(into);
+    vars->clear("graphics_gpu_times", EVarSource::kUser);
+    vars->commit();
+
+    EXPECT_TRUE(measured == picture);
+    EXPECT_EQ(sent, times.size());
+    EXPECT_EQ(renderer->stats().passes, passes);
+    std::vector<std::string> names;
+    for (const GpuPassTime_t& time : times) {
+        if (time.kind != EGpuPassKind::kCopy) {
+            names.push_back(time.name);
+        }
+    }
+    EXPECT_EQ(names, (std::vector<std::string>{"render-shadows", "render-color"}));
+
+    EXPECT_EQ(commandBuffersOfAFrame(), 1u);
+    EXPECT_TRUE(graphics->gpuTimes().empty());
 }
 
 // The host begins the graphics frame: the renderer draws into it and leaves presenting to the host.

@@ -27,6 +27,8 @@ struct SDL_Window;
 
 namespace zigzag {
 
+struct VarChange_t;
+
 struct SdlBuffer_t {
     SDL_GPUBuffer* buffer = nullptr;
     uint32_t size = 0;
@@ -155,6 +157,8 @@ public:
     void bindComputePipeline(GpuComputePipelineHandle_t pipeline) override;
     void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
 
+    [[nodiscard]] std::span<const GpuPassTime_t> gpuTimes() const override { return m_times; }
+
 private:
     struct UniformSlot_t {
         std::array<std::byte, kGpuMaxUniformBytes> data{};
@@ -181,6 +185,14 @@ private:
     // Outside any pass with a command buffer; otherwise records `what` as the error and returns nullptr.
     [[nodiscard]] SDL_GPUCommandBuffer* copyCommands(const char* what);
     void submitCommands();
+    // graphics_gpu_times: each pass, and the copies between two passes, in a command buffer of its own.
+    void bindVars(IVars* vars);
+    static void onVarChange(const VarChange_t& change, void* user);
+    void applyMeasuring();
+    void sendMeasured(std::string name, EGpuPassKind kind);
+    void sendCopies();  // what was recorded since the last pass; does nothing when not measuring or inside a pass
+    [[nodiscard]] SDL_GPUTexture* standInFor(uint32_t width, uint32_t height);
+    void present();
     void releaseNow(const SdlPendingRelease_t& item);
     void release(SdlPendingRelease_t item);
     void releasePending();
@@ -205,6 +217,21 @@ private:
     SDL_GPUCommandBuffer* m_commands = nullptr;
     SDL_GPURenderPass* m_pass = nullptr;
     bool m_passDebugGroup = false;
+
+    IVars* m_vars = nullptr;
+    bool m_measuringWanted = false;  // the variable
+    bool m_measuring = false;        // what the commands being recorded follow: changes only between frames
+    uint32_t m_measuredGroups = 0;   // open pushDebugGroup calls while measuring
+    std::string m_passName;          // of the open pass while measuring
+    std::vector<GpuPassTime_t> m_newTimes;
+    std::vector<GpuPassTime_t> m_times;
+    // A swapchain image belongs to the one command buffer that acquired it. While measuring that one is kept for the
+    // end of the frame, and the passes draw into a texture of the same size and format.
+    SDL_GPUCommandBuffer* m_presentCommands = nullptr;
+    SDL_GPUTexture* m_swapchainImage = nullptr;
+    SDL_GPUTexture* m_standIn = nullptr;
+    uint32_t m_standInWidth = 0;
+    uint32_t m_standInHeight = 0;
     SDL_GPUComputePass* m_computePass = nullptr;
     uint32_t m_writtenTextureCount = 0;  // what the open compute pass writes
     uint32_t m_writtenBufferCount = 0;

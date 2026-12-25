@@ -13,10 +13,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 
 #include <glm/vec4.hpp>
 
 namespace zigzag {
+
+class IVars;
 
 template <typename Tag>
 struct GpuHandle_t {
@@ -206,6 +209,7 @@ struct GraphicsDesc_t {
     EGraphicsBackend backend = EGraphicsBackend::kAuto;
     bool vsync = true;
     bool debugLayer = false;  // backend validation layer (slow)
+    IVars* vars = nullptr;    // graphics_gpu_times (bool, off): see IGraphics::gpuTimes(). Must outlive the device
 };
 
 struct GpuCaps_t {
@@ -240,6 +244,20 @@ struct GpuStats_t {
     uint32_t computePasses = 0;    // since the last beginFrame, like drawCalls
     uint32_t dispatches = 0;       // since the last beginFrame, like drawCalls
     uint32_t computePipelines = 0;  // alive now
+    uint32_t commandBuffers = 0;    // sent since the last beginFrame: endFrame, submit, a read back and a create* with data send one each
+};
+
+enum class EGpuPassKind : uint8_t {
+    kRender,
+    kCompute,
+    kCopy,  // the uploads, copies, blits and mips recorded since the pass before, as one entry without a name
+};
+
+// One pass as measured with graphics_gpu_times 1.
+struct GpuPassTime_t {
+    std::string name;  // debugName of the pass
+    EGpuPassKind kind = EGpuPassKind::kRender;
+    float upperBoundMs = 0.0f;  // from sending the pass alone to an idle GPU until the CPU sees it done
 };
 
 // ---------------------------------------------------------------------------
