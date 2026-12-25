@@ -44,6 +44,7 @@ public:
 
     [[nodiscard]] MeshHandle_t createMesh(const MeshDesc_t& desc) override;
     void destroyMesh(MeshHandle_t mesh) override;
+    bool updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) override;
 
     void beginFrame(const FrameDesc_t& frame) override;
     void setView(const ViewDesc_t& view) override;

@@ -924,6 +924,199 @@ TEST_F(SceneDepth, TheFadeIsTheSameWithRenderScale) {
     }
 }
 
+// --- dynamic meshes ---
+
+class DynamicMesh : public Window {
+protected:
+    struct Geometry_t {
+        std::vector<Vertex_t> vertices;
+        std::vector<uint32_t> indices;
+    };
+
+    static constexpr uint32_t kColumns = 8;
+
+    static void addQuad(Geometry_t& out, const glm::vec3& low, const glm::vec3& high) {
+        const auto first = static_cast<uint32_t>(out.vertices.size());
+        const glm::vec3 normal{0.0f, 0.0f, 1.0f};
+        out.vertices.push_back({.position = low, .normal = normal});
+        out.vertices.push_back({.position = {high.x, low.y, low.z}, .normal = normal});
+        out.vertices.push_back({.position = high, .normal = normal});
+        out.vertices.push_back({.position = {low.x, high.y, low.z}, .normal = normal});
+        for (const uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) {
+            out.indices.push_back(first + corner);
+        }
+    }
+
+    // The middle of column c on the plane z = 0 of frontView().
+    static float columnX(uint32_t c) { return -2.45f + 0.7f * static_cast<float>(c); }
+
+    // The first `count` columns, each its own quad.
+    static Geometry_t columns(uint32_t count) {
+        Geometry_t out;
+        for (uint32_t c = 0; c < count; ++c) {
+            addQuad(out, {columnX(c) - 0.3f, -1.0f, 0.0f}, {columnX(c) + 0.3f, 1.0f, 0.0f});
+        }
+        return out;
+    }
+
+    static Geometry_t boxAt(const glm::vec3& center) {
+        const MeshData_t data = makeBoxMesh("dynamic box");
+        Geometry_t out{.vertices = data.vertices, .indices = data.indices};
+        for (Vertex_t& vertex : out.vertices) {
+            vertex.position += center;
+        }
+        return out;
+    }
+
+    MeshHandle_t dynamicMesh(uint32_t maxVertices, uint32_t maxIndices, EVertexLayout layout = EVertexLayout::kPosNormalUv,
+                             EIndexType indexType = EIndexType::kUint32) {
+        const MeshHandle_t mesh = renderer->createMesh(
+            {.debugName = "dynamic", .layout = layout, .indexType = indexType, .maxVertices = maxVertices, .maxIndices = maxIndices});
+        EXPECT_TRUE(mesh.valid()) << renderer->lastError();
+        meshes.push_back(mesh);
+        return mesh;
+    }
+
+    static bool update(MeshHandle_t mesh, const Geometry_t& geometry) {
+        return renderer->updateMesh(mesh, std::as_bytes(std::span{geometry.vertices}), std::as_bytes(std::span{geometry.indices}));
+    }
+
+    // The same geometry in the skinned layout with 16-bit indices.
+    static bool updateSkinned(MeshHandle_t mesh, const Geometry_t& geometry) {
+        std::vector<anim::SkinnedVertex_t> vertices;
+        for (const Vertex_t& vertex : geometry.vertices) {
+            vertices.push_back({.position = vertex.position, .normal = vertex.normal, .uv = vertex.uv, .joints = {0, 0, 0, 0},
+                                .weights = {1.0f, 0.0f, 0.0f, 0.0f}});
+        }
+        const std::vector<uint16_t> indices(geometry.indices.begin(), geometry.indices.end());
+        return renderer->updateMesh(mesh, std::as_bytes(std::span{vertices}), std::as_bytes(std::span{indices}));
+    }
+
+    static void expectColumns(const std::vector<std::byte>& pixels, uint32_t count) {
+        for (uint32_t c = 0; c < kColumns; ++c) {
+            const int red = pixelAt(pixels, 5.0f, columnX(c), 0.0f).r;
+            EXPECT_TRUE(c < count ? red > 240 : red < 10) << "column " << c << " of " << count << ": " << red;
+        }
+    }
+};
+
+// Every frame draws into its own texture and nothing is read before the last one, so a frame whose data was
+// overwritten while the GPU still read it shows the wrong columns.
+TEST_F(DynamicMesh, AHundredFramesEachShowTheirOwnUpdate) {
+    constexpr uint32_t kFrames = 100;
+    const MeshHandle_t mesh = dynamicMesh(kColumns * 4, kColumns * 6);
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    std::vector<GpuTextureHandle_t> images;
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        images.push_back(target());
+    }
+    ASSERT_TRUE(update(mesh, columns(1)));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(images[0]));
+        renderer->submit({.mesh = mesh, .material = red});
+    }));
+    const auto countOf = [](uint32_t i) { return i * 7 % (kColumns + 1); };  // grows, shrinks and is empty by turns
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        ASSERT_TRUE(update(mesh, columns(countOf(i)))) << renderer->lastError();
+        frame([&] {
+            renderer->setView(frontView(images[i]));
+            renderer->submit({.mesh = mesh, .material = red});
+        });
+        EXPECT_EQ(renderer->stats().triangles, countOf(i) * 2);
+        EXPECT_EQ(renderer->stats().batches, countOf(i) == 0 ? 0u : 1u);
+    }
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        SCOPED_TRACE(i);
+        expectColumns(graphics->readTexture(images[i]), countOf(i));
+    }
+}
+
+TEST_F(DynamicMesh, RefusedUpdatesLeaveTheMeshAsItWas) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t mesh = dynamicMesh(12, 18);
+    const MaterialId_t red = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f});
+    ASSERT_TRUE(update(mesh, columns(3)));  // exactly full
+
+    const auto refused = [](MeshHandle_t handle, const Geometry_t& geometry) {
+        const bool ok = update(handle, geometry);
+        EXPECT_STRNE(renderer->lastError(), "");
+        return !ok;
+    };
+    EXPECT_TRUE(refused(mesh, columns(4)));  // over the limit
+    Geometry_t noVertices = columns(1);
+    noVertices.vertices.clear();
+    EXPECT_TRUE(refused(mesh, noVertices));
+    const std::array<std::byte, 33> ragged{};
+    EXPECT_FALSE(renderer->updateMesh(mesh, ragged, {}));
+    EXPECT_TRUE(refused(box(), columns(1)));  // static
+    EXPECT_TRUE(refused({}, columns(1)));
+    const MeshHandle_t stale = dynamicMesh(4, 6);
+    renderer->destroyMesh(stale);
+    EXPECT_TRUE(refused(stale, columns(1)));
+    EXPECT_FALSE(renderer->createMesh({.maxVertices = 4}).valid());  // room for vertices only
+
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(frontView(into));
+        renderer->submit({.mesh = mesh, .material = red});
+    }));
+    expectColumns(graphics->readTexture(into), 3);
+}
+
+TEST_F(DynamicMesh, TheShadowFollowsTheUpdateInEveryLayout) {
+    const GpuTextureHandle_t into = target();
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, 0.0f}, .color = glm::vec3{1.0f},
+                                       .intensity = 2.0f, .castsShadows = true}));
+    const MaterialId_t white = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white};
+    ViewDesc_t view = frontView(into);  // from above, +X to the right
+    view.view = glm::lookAtRH(glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 0.0f, -1.0f});
+    for (const bool skinned : {false, true}) {
+        SCOPED_TRACE(skinned);
+        const MeshHandle_t mesh = skinned ? dynamicMesh(64, 64, EVertexLayout::kPosNormalUvSkin, EIndexType::kUint16) : dynamicMesh(64, 64);
+        // The light travels along (1, -1): a box at height 2 shadows the ground 2 metres further along x.
+        const auto brightness = [&](float casterX) {
+            const Geometry_t geometry = boxAt({casterX, 2.0f, 0.0f});
+            EXPECT_TRUE(skinned ? updateSkinned(mesh, geometry) : update(mesh, geometry)) << renderer->lastError();
+            EXPECT_TRUE(settle([&] {
+                renderer->setView(view);
+                renderer->submit(ground);
+                renderer->submit({.mesh = mesh, .material = white});
+            }));
+            const std::vector<std::byte> pixels = graphics->readTexture(into);
+            return std::pair{pixelAt(pixels, 10.0f, -3.0f, 0.0f).r, pixelAt(pixels, 10.0f, 2.0f, 0.0f).r};
+        };
+        const auto [leftLit, rightDark] = brightness(0.0f);
+        EXPECT_GT(leftLit, rightDark * 2);
+        const auto [leftDark, rightLit] = brightness(-5.0f);
+        EXPECT_GT(rightLit, leftDark * 2);
+    }
+}
+
+TEST_F(DynamicMesh, TransparentSortingFollowsTheNewVertices) {
+    const GpuTextureHandle_t into = target();
+    const MeshHandle_t moving = dynamicMesh(4, 6);
+    const MaterialId_t red = material("window_test_blend", {1.0f, 0.0f, 0.0f, 0.5f});
+    const MaterialId_t blue = material("window_test_blend", {0.0f, 0.0f, 1.0f, 0.5f});
+    const MeshHandle_t fixed = quad();  // z = 0
+    const auto centreWith = [&](float z) {
+        Geometry_t geometry;
+        addQuad(geometry, {-1.0f, -1.0f, z}, {1.0f, 1.0f, z});
+        EXPECT_TRUE(update(moving, geometry));
+        EXPECT_TRUE(settle([&] {
+            renderer->setView(frontView(into));
+            renderer->submit({.mesh = moving, .material = red});
+            renderer->submit({.mesh = fixed, .material = blue});
+        }));
+        return pixelAt(graphics->readTexture(into), 5.0f, 0.0f, 0.0f);
+    };
+    const Pixel_t inFront = centreWith(1.0f);
+    EXPECT_NEAR(inFront.r, 128, 6);
+    EXPECT_NEAR(inFront.b, 64, 6);
+    const Pixel_t behind = centreWith(-1.0f);
+    EXPECT_NEAR(behind.r, 64, 6);
+    EXPECT_NEAR(behind.b, 128, 6);
+}
+
 // Two views, shadows, transparency, text and lines with none of the optional features: what it costs is fixed here, so
 // a new feature cannot make every game pay for it. The picture's hash differs per device, so it is only recorded
 // (--gtest_output=json) to compare two builds on one machine.

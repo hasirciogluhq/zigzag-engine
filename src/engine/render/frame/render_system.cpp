@@ -175,6 +175,10 @@ void CRenderSystem::destroyMesh(MeshHandle_t mesh) {
     }
 }
 
+bool CRenderSystem::updateMesh(MeshHandle_t mesh, std::span<const std::byte> vertexData, std::span<const std::byte> indexData) {
+    return m_meshes.update(mesh, vertexData, indexData, m_lastError);
+}
+
 // ---------------------------------------------------------------------------
 // submission
 // ---------------------------------------------------------------------------

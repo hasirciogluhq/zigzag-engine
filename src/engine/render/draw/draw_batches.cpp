@@ -87,6 +87,9 @@ BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t
         if (!item.fullscreen && mesh == nullptr) {
             continue;  // stale mesh: not drawn, not counted
         }
+        if (mesh != nullptr && mesh->indexCount == 0) {
+            continue;  // a dynamic mesh that is empty now
+        }
         const bool skinned = mesh != nullptr && mesh->layout == EVertexLayout::kPosNormalUvSkin;
         const EDrawSlot slot = item.fullscreen ? EDrawSlot::kFullscreen : skinned ? EDrawSlot::kSkinned : EDrawSlot::kStatic;
         const PreparedTable_t* table = input.tables[static_cast<size_t>(slot)];
