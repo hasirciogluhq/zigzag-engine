@@ -2,7 +2,7 @@
 
 The image after the scene: an ordered stack of effects per camera, from an HDR colour input (plus optional depth) into an output (a texture or this frame's swapchain image). Used by the 3D renderer and the 2D renderer alike. Interface: `src/engine/interface/i_post_fx.hpp`. Implementation: `src/engine/postfx/` (`system/post_fx.cpp` stacks, effects, volumes; `render/post_render.cpp` shaders, pipelines, targets, passes). Shaders: `assets/shaders/postfx_*.hlsl` + `postfx_common.hlsli`.
 
-It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile. **`render.dll` does not use it yet**: the old bloom / tonemap / vignette still live in its post pass until the renderer is rewritten on top of this module (phase 3e).
+It draws only through `IGraphics` and gets bytecode only from `IShaders`; it never waits for a compile.
 
 ## How to use it
 
@@ -117,8 +117,9 @@ desc.prePasses = {{.entry = "fragment_table", .width = 1024, .height = 32},     
 - `postfx_passes.hlsli` declares the images: number n is `postPass<n>` at `t7 + n`, with linear filtering (use `Load` for exact texels; 32 bit float images are never filtered). An image cannot be read by the pass that draws it.
 - `.images` lists the pre-passes that a pass reads: `{4, 2}` puts the image of pre-pass 4 into `postPass0` and that of 2 into `postPass1`. Empty means all before it. A pass reads at most 8, so later passes of a longer chain need the list, and so does the effect's own pass (`PostEffectDesc_t::images`).
 - The size counts from the frame's input, the scene picture. With `.sourceSize = true` it counts from the picture that the effect receives, which is larger when `render_scale` is below 1 and an effect before it has already drawn at the output size. A pass that filters the finished picture (antialiasing, sharpening) needs this, or the result is softer.
+- `.widthHalvings` and `.heightHalvings` halve one side further, on top of `.halvings`: `{.halvings = 1, .heightHalvings = 1}` is half as wide and a quarter as high as the picture. A side with a fixed size ignores them.
 - `.format` is the format of the image, by default RGBA16F. It must be a colour format that the device can draw into.
-- `.setup` is a function that fills the pass's own uniform block, for constants that are worked out on the CPU (filter weights). It is bound at `b1` in place of the parameters (in a compute pass beside them); the shader declares its own `cbuffer` there. The function gets the sizes, the quality, the `render` argument and `IPostFx`, whose `value()` gives the parameters. It returns the bytes used (at most `kGpuMaxUniformBytes`), the rest of the block is 0. Returning 0 skips the pass: its image is white for passes that read it, and is not published.
+- `.setup` is a function that fills the pass's own uniform block, for constants that are worked out on the CPU (filter weights). It is bound at `b1` in place of the parameters (in a compute pass beside them); the shader declares its own `cbuffer` there. The function gets the sizes, the quality, the `render` argument and `IPostFx`, whose `value()` gives the parameters; `context.effect` is the name of the effect that runs, so one function serves the same effect registered under several names. It returns the bytes used (at most `kGpuMaxUniformBytes`), the rest of the block is 0. Returning 0 skips the pass: its image is white for passes that read it, and is not published.
 - The images come from the pool of intermediate targets. They live for this one run of the effect, a published image until the last effect of this `render`, and one with `.keep` until the next frame (below). When one cannot be made, the effect copies its input.
 - A disabled effect runs no pre-pass and holds no image.
 
@@ -189,7 +190,7 @@ float4 fragment_adapt(PostVertexOut_t input) : SV_Target0 {
 - The images belong to a stack and a `historyId`. The caller of `render` gives each camera its own number, the same every frame, and renders it once per frame. With 0 nothing is kept.
 - `postHistoryValid()` is false, and every kept image of the effect is a 1×1 image of 0, when `historyValid` is false (first frame, camera cut), when the effect or one of its kept passes did not run in the last frame of the view, or when an image has a new size. An effect must work without history.
 - An image is freed when its pass does not run in a frame of the view, when the size changes, when the stack is destroyed, and after more than 3 `pump()` calls without a frame of the view. While the effect runs, each view holds one image per kept pass; a second one to draw into comes from the pool.
-- `IRenderer` does not set `historyId` yet, so through it nothing is kept.
+- Through `IRenderer` the view sets it: `ViewDesc_t::historyId` and `cameraCut` ([rendering.md](rendering.md), "The history of a view"). The 2D renderer keeps nothing.
 
 ### Compute passes
 
@@ -245,7 +246,9 @@ With `.stage = EPostStage::kScene` an effect draws the picture at the size of `P
 
 ### What an effect needs from the renderer
 
-`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` neither asks nor fills them yet, and no shader binding exists for the two images: an effect that declares a need gets nothing today.
+`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view with a `historyId` and serves `kJitter`; `kSurface` and `kMotion` get nothing yet, and no shader binding exists for their images.
+
+`IRenderer` also fills `previousView`, `previousProjection`, `jitter`, `previousJitter` and `deltaSeconds`. No shader block has them: a pass takes them through its setup function. Both projections contain the jitter of their own frame. A pixel at `uv` whose surface stood still was, in a picture without jitter, at `uv - jitter / size` in this frame and at `previousUv - previousJitter / size` in the last one, where `previousUv` comes from the two previous matrices.
 
 ## Volumes
 
@@ -268,12 +271,12 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 ## Not done
 
-- **Auto exposure**: no built-in effect. A custom one can keep its image between frames, but `IRenderer` does not give views a `historyId` yet.
+- **Auto exposure**: no built-in effect. A custom one can keep its image between frames, for views with a `historyId`.
 - **SSAO**: post-multiplying the finished image darkens direct light too; done properly it is an input to the ambient term of lighting / materials, and it needs normals the renderer does not write. Left out instead of a half effect.
-- **Motion blur** and **TAA**: need a velocity buffer (and for TAA the previous frame and a jittered projection); the renderer provides none.
+- **Motion blur** and **TAA**: need a velocity buffer; the renderer provides none (TAA's previous frame and jittered projection exist).
 - **Custom effect inputs normals / velocity**: same reason; only colour and depth exist.
 - Volumes are axis-aligned (no rotated boxes) and per stack (a second camera adds its own).
 
 ## Tests
 
-`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, refused effects (textures, images, names, circles), stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, pre-passes, their image lists, formats and setup functions, images between effects and their fallbacks, images kept per view and when they are freed, effects at the size of the scene, the union of needs, compute passes with a 3D image and their refusals, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy. `SunShadow` in `window_test.cpp` (needs a display): a lit and a shadowed point through the renderer, also with several views in one frame, and a sun without shadows.
+`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, refused effects (textures, images, names, circles), stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, pre-passes, their sizes per side, image lists, formats and setup functions (which know the effect's name), images between effects and their fallbacks, images kept per view and when they are freed, effects at the size of the scene, the union of needs, compute passes with a 3D image and their refusals, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy. `SunShadow` in `window_test.cpp` (needs a display): a lit and a shadowed point through the renderer, also with several views in one frame, and a sun without shadows.

@@ -89,7 +89,7 @@ struct PostParamDesc_t {
 enum class EPostPlace : uint8_t { kBefore, kAfter };
 
 // What the renderer must prepare for an effect; IPostFx::needs() gives the union of the effects that would run, so nothing
-// is prepared for effects that are off. IRenderer prepares none of these yet.
+// is prepared for effects that are off. IRenderer prepares kJitter so far, for views with a ViewDesc_t::historyId.
 enum class EPostNeed : uint8_t {
     kNone = 0,
     kSurface = 1 << 0,  // normal, roughness, reflectance per pixel
@@ -129,6 +129,9 @@ struct PostPassContext_t {
     // that was skipped.
     std::span<const glm::uvec2> imageSizes;
     bool historyValid = false;  // the kept images hold the last frame (postHistoryValid() in the shader)
+    // The name the running effect was registered with, for value(): one setup function serves the same effect registered
+    // several times. Valid inside the call.
+    std::string_view effect;
 };
 // Fills the pass's own uniform block, bound at b1 in place of the parameters. `block` (kGpuMaxUniformBytes, all 0) follows
 // the HLSL layout. (A compute pass has both: its own block is the one of any other name, "postfx_compute.hlsli".) Returns the bytes used; 0: the pass is skipped. Called on the main thread inside render().
@@ -141,7 +144,7 @@ struct PostPassDesc_t {
     std::string shader;  // "": the effect's shader file
     std::string entry = "fragment_main";
     // The image size. 0: the frame's input size (see sourceSize), rounded up to a power of two when `powerOfTwo` is set, then halved
-    // `halvings` times (at least 1 pixel).
+    // `halvings` times (at least 1 pixel), see also widthHalvings.
     uint32_t width = 0;
     uint32_t height = 0;
     bool powerOfTwo = false;
@@ -165,6 +168,9 @@ struct PostPassDesc_t {
     // Sizes count from the picture the effect receives (t0) in place of the frame's input. They differ when an effect before
     // it has already enlarged a smaller scene: a pass that filters the finished picture sets this, or it gets softer.
     bool sourceSize = false;
+    // Further halvings of one side, on top of `halvings`: a blur along x may read an image that is small only in y.
+    uint32_t widthHalvings = 0;
+    uint32_t heightHalvings = 0;
 };
 
 // An image that another effect publishes (PostPassDesc_t::publish).
@@ -252,13 +258,15 @@ struct PostRenderDesc_t {
     SunShadow_t sun;
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
-    // For effects with PostEffectDesc_t::needs, and for setup functions. IRenderer does not fill the fields below yet, and
-    // no shader binding reads the images, the last matrices and the jitter yet.
+    // For effects with PostEffectDesc_t::needs, and for setup functions. IRenderer fills all but the two images, which
+    // nobody makes yet. No shader binding has them: a setup function hands on what a pass needs.
     GpuTextureHandle_t surface;
     GpuTextureHandle_t motion;
+    // What the last frame of this view was drawn with; those of this frame while historyValid is false. Both projections
+    // contain the jitter of their frame.
     glm::mat4 previousView{1.0f};
     glm::mat4 previousProjection{1.0f};
-    glm::vec2 jitter{0.0f};  // pixels of the scene picture
+    glm::vec2 jitter{0.0f};  // how far the picture was moved: pixels of the scene picture, +x right, +y down
     glm::vec2 previousJitter{0.0f};
     float deltaSeconds = 0.0f;  // since the last frame of this view
     // Whose kept images (PostPassDesc_t::keep) these are: the same number each frame for the same camera, rendered once per

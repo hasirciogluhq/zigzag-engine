@@ -190,6 +190,13 @@ struct ViewDesc_t {
     uint32_t layerMask = ~0u;             // draws whose layer bit is set here (DrawItem_t::layer)
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};  // linear HDR, where nothing is drawn
     bool encodeSrgb = false;              // texture targets: write sRGB-encoded values into a non-sRGB format
+    // The camera's own number, the same every frame and used by one view per frame (a second one gets no history, see
+    // lastError()). With it post effects find their images and the matrices of the last frame, and an effect with
+    // EPostNeed::kJitter moves the drawn picture by less than a pixel. `projection` stays the camera without that.
+    // 0: no history, no jitter.
+    uint32_t historyId = 0;
+    // The camera jumped (respawn, teleport, another player's eyes): nothing of the last frame is used in this one.
+    bool cameraCut = false;
 };
 
 // One object to draw. submit() copies it (bones and LODs included); nothing is kept from the caller after the call.

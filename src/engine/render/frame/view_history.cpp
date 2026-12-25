@@ -1,0 +1,77 @@
+#include "engine/render/frame/view_history.hpp"
+
+#include <algorithm>
+
+namespace zigzag {
+namespace {
+
+constexpr uint64_t kIdleFrames = 3;
+
+// The digits of `index` in `base`, mirrored behind the point (Halton sequence).
+[[nodiscard]] float radicalInverse(uint32_t index, uint32_t base) {
+    float result = 0.0f;
+    float place = 1.0f;
+    for (; index > 0; index /= base) {
+        place /= static_cast<float>(base);
+        result += place * static_cast<float>(index % base);
+    }
+    return result;
+}
+
+[[nodiscard]] glm::vec2 haltonPoint(uint32_t index) {
+    return {radicalInverse(index, 2), radicalInverse(index, 3)};
+}
+
+}  // namespace
+
+void CViewHistories::advance(float timeSeconds, float deltaSeconds) {
+    if (timeSeconds == m_time) {
+        return;
+    }
+    m_time = timeSeconds;
+    ++m_frame;
+    std::erase_if(m_histories, [this](const ViewHistory_t& history) { return m_frame - history.frame > kIdleFrames; });
+    for (ViewHistory_t& history : m_histories) {
+        history.elapsed += deltaSeconds;
+    }
+}
+
+const ViewHistory_t* CViewHistories::find(uint32_t id) const {
+    const auto found = std::ranges::find(m_histories, id, &ViewHistory_t::id);
+    return found != m_histories.end() ? &*found : nullptr;
+}
+
+void CViewHistories::store(ViewHistory_t history) {
+    history.frame = m_frame;
+    history.elapsed = 0.0f;
+    const auto found = std::ranges::find(m_histories, history.id, &ViewHistory_t::id);
+    if (found != m_histories.end()) {
+        *found = history;
+    } else {
+        m_histories.push_back(history);
+    }
+}
+
+glm::vec2 jitterOffset(uint32_t frame, uint32_t samples) {
+    if (samples == 0) {
+        return glm::vec2{0.0f};
+    }
+    // The points of a short pattern do not have their mean at 0.5: subtracting it keeps the resolved picture in place.
+    glm::vec2 sum{0.0f};
+    for (uint32_t i = 1; i <= samples; ++i) {
+        sum += haltonPoint(i);
+    }
+    return haltonPoint(frame % samples + 1) - sum / static_cast<float>(samples);
+}
+
+glm::mat4 jitterProjection(const glm::mat4& projection, const glm::vec2& jitter, const glm::uvec2& size) {
+    const glm::vec2 ndc{2.0f * jitter.x / static_cast<float>(size.x), -2.0f * jitter.y / static_cast<float>(size.y)};
+    glm::mat4 result = projection;
+    for (int column = 0; column < 4; ++column) {  // clip.xy += ndc * clip.w: perspective and orthographic
+        result[column][0] += ndc.x * projection[column][3];
+        result[column][1] += ndc.y * projection[column][3];
+    }
+    return result;
+}
+
+}  // namespace zigzag

@@ -755,6 +755,7 @@ TEST_F(PostFxRender, APassDrawsIntoItsOwnFormat) {
 
 struct SetupLog_t {
     PostPassContext_t context;
+    std::string effect;
     std::vector<glm::uvec2> imageSizes;
     PostStackId_t stack;
     float value = 0.0f;
@@ -765,7 +766,8 @@ uint32_t fillBlock(const PostPassContext_t& context, std::span<std::byte> block,
     auto& log = *static_cast<SetupLog_t*>(user);
     log.context = context;
     log.imageSizes.assign(context.imageSizes.begin(), context.imageSizes.end());
-    log.value = std::get<float>(context.postfx->value(context.stack, "setup", "value").value());
+    log.effect = context.effect;
+    log.value = std::get<float>(context.postfx->value(context.stack, context.effect, "value").value());
     const glm::vec4 first{log.value};
     const glm::vec4 last{context.frame->time};
     std::memcpy(block.data(), &first, sizeof(first));
@@ -809,6 +811,52 @@ TEST_F(PostFxRender, SetupFillsThePassesOwnBlock) {
     (void)run(input);
     EXPECT_EQ(postfx->stats().passes, 2u);
     EXPECT_TRUE(std::string{postfx->lastError()}.contains("'setup'")) << postfx->lastError();
+}
+
+// The same description under two names: the setup function finds the settings of the one that runs.
+TEST_F(PostFxRender, SetupKnowsTheNameOfTheEffect) {
+    SetupLog_t log;
+    PostEffectDesc_t desc{.name = "one",
+                          .shader = "test_postfx_publish",
+                          .entry = "fragment_pair",
+                          .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+                          .prePasses = {{.entry = "fragment_value"}, {.entry = "fragment_block", .setup = fillBlock, .user = &log}},
+                          .images = {1, 0}};
+    ASSERT_TRUE(postfx->registerEffect(desc)) << postfx->lastError();
+    desc.name = "two";
+    ASSERT_TRUE(postfx->registerEffect(desc)) << postfx->lastError();
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setFloat(stack, "two", "value", 3.0f));
+    const GpuTextureHandle_t input = hdr(8, [](uint32_t, uint32_t) { return grey(0.0f); });
+    ASSERT_TRUE(postfx->setEnabled(stack, "one", true));
+    EXPECT_NEAR(run(input).at(4, 4).r, 0.5f, 0.01f);
+    EXPECT_EQ(log.effect, "one");
+    ASSERT_TRUE(postfx->setEnabled(stack, "one", false));
+    ASSERT_TRUE(postfx->setEnabled(stack, "two", true));
+    EXPECT_NEAR(run(input).at(4, 4).r, 3.0f, 0.01f);
+    EXPECT_EQ(log.effect, "two");
+}
+
+TEST_F(PostFxRender, APassHalvesEachSideOnItsOwn) {
+    SetupLog_t log;
+    ASSERT_TRUE(postfx->registerEffect({.name = "setup",
+                                        .shader = "test_postfx_publish",
+                                        .entry = "fragment_pair",
+                                        .parameters = {{.name = "value", .type = EPostParamType::kFloat, .defaultValue = 0.5f}},
+                                        .prePasses = {{.entry = "fragment_value", .heightHalvings = 2},
+                                                      {.entry = "fragment_value", .halvings = 1, .widthHalvings = 1},
+                                                      {.entry = "fragment_value", .powerOfTwo = true, .heightHalvings = 1},
+                                                      {.entry = "fragment_value", .height = 5, .heightHalvings = 1},  // fixed: 5
+                                                      {.entry = "fragment_value", .halvings = 31, .widthHalvings = ~0u},
+                                                      {.entry = "fragment_block", .setup = fillBlock, .user = &log, .widthHalvings = 3}},
+                                        .images = {0, 1}}))
+        << postfx->lastError();
+    ASSERT_TRUE(waitReady()) << postfx->lastError();
+    ASSERT_TRUE(postfx->setEnabled(stack, "setup", true));
+    (void)run(texture(48, 20, EGpuFormat::kRgba16Float, [](uint32_t, uint32_t) { return grey(0.0f); }));
+    EXPECT_EQ(log.imageSizes, (std::vector<glm::uvec2>{{48, 5}, {12, 10}, {64, 16}, {48, 5}, {1, 1}}));
+    EXPECT_EQ(log.context.outputSize, (glm::uvec2{6, 20}));
+    EXPECT_STREQ(postfx->lastError(), "");
 }
 
 TEST_F(PostFxRender, ASkippedPassPublishesNothing) {

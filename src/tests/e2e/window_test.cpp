@@ -21,7 +21,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -970,6 +972,319 @@ TEST_F(SceneDepth, TheFadeIsTheSameWithRenderScale) {
         SCOPED_TRACE(scale);
         expectSoft(graphics->readTexture(into), 256, view, 16);
     }
+}
+
+// --- the history of a view ---
+
+// What the count pass saw, once per render() of a stack with the effect. The modules live as long as the process, and so do
+// the effects: the log is static.
+struct HistoryFrame_t {
+    PostRenderDesc_t desc;
+    bool kept = false;  // the kept image is there
+};
+std::vector<HistoryFrame_t> historyLog;
+
+// Adds 0.1 per frame to the kept image (fragment_count of test_postfx_kept.hlsl).
+uint32_t countStep(const PostPassContext_t& context, std::span<std::byte> block, void*) {
+    historyLog.push_back({.desc = *context.frame, .kept = context.historyValid});
+    constexpr glm::vec4 kStep{0.1f};
+    std::memcpy(block.data(), &kStep, sizeof(kStep));
+    return sizeof(kStep);
+}
+
+bool sameBits(const glm::mat4& a, const glm::mat4& b) {
+    return std::memcmp(&a, &b, sizeof(a)) == 0;
+}
+
+class ViewHistory : public Window {
+protected:
+    static constexpr char kCount[] = "window_test_history";
+    static constexpr char kJitter[] = "window_test_jitter";
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        // At the size of the scene, before everything else (a repeated run finds both registered).
+        std::ignore = postfx->registerEffect({.name = kCount,
+                                              .shader = "test_postfx_kept",
+                                              .parameters = {{.name = "step", .defaultValue = 0.1f}},
+                                              .relativeTo = "",
+                                              .prePasses = {{.entry = "fragment_count", .halvings = 1, .setup = countStep, .keep = true}},
+                                              .stage = EPostStage::kScene});
+        // Leaves the picture as it is.
+        std::ignore = postfx->registerEffect({.name = kJitter,
+                                              .shader = "test_postfx_invert",
+                                              .parameters = {{.name = "amount", .defaultValue = 0.0f}},
+                                              .needs = EPostNeed::kJitter,
+                                              .jitterSamples = 8});
+        stack = postfx->createStack();
+        ASSERT_TRUE(postfx->setEnabled(stack, kCount, true)) << postfx->lastError();
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        if (hasWindow) {
+            renderer->setLodPicker(nullptr);
+            vars->clear("render_scale", EVarSource::kUser);
+            vars->commit();
+        }
+        Window::TearDown();
+    }
+
+    ViewDesc_t view(GpuTextureHandle_t into, uint32_t historyId, float distance = 5.0f) const {
+        ViewDesc_t desc = viewFrom(distance, into);
+        desc.postStack = stack;
+        desc.historyId = historyId;
+        return desc;
+    }
+
+    // One frame like a host's, and what the count pass saw in each of its views.
+    static std::vector<HistoryFrame_t> draw(const std::vector<ViewDesc_t>& views, const std::vector<DrawItem_t>& items = {}) {
+        pump();
+        historyLog.clear();
+        clock += 1.0f / 60.0f;
+        lighting->beginFrame();
+        renderer->beginFrame({.timeSeconds = clock, .deltaSeconds = 1.0f / 60.0f});
+        for (const ViewDesc_t& desc : views) {
+            renderer->setView(desc);
+        }
+        renderer->submit(items);
+        renderer->endFrame();
+        return historyLog;
+    }
+
+    // The number of frames the picture shows (0.1 each).
+    int counted(GpuTextureHandle_t from, uint32_t width = kSize, uint32_t x = kSize / 2) const {
+        return static_cast<int>(std::lround(pixel(graphics->readTexture(from), width, x, 4).r / 25.5));
+    }
+
+    static inline float clock = 0.0f;
+    PostStackId_t stack;
+};
+
+TEST_F(ViewHistory, TheMatricesOfTheLastFrameArrive) {
+    const GpuTextureHandle_t into = target();
+    const ViewDesc_t first = view(into, 7, 5.0f);
+    ViewDesc_t second = view(into, 7, 6.0f);
+    second.projection = glm::perspectiveRH_ZO(glm::radians(50.0f), 1.0f, 0.1f, 100.0f);
+    ASSERT_TRUE(settle([&] { renderer->setView(first); }));
+    ASSERT_EQ(draw({first}).size(), 1u);
+    const HistoryFrame_t seen = draw({second}).at(0);
+    EXPECT_TRUE(seen.desc.historyValid);
+    EXPECT_TRUE(seen.kept);
+    EXPECT_EQ(seen.desc.historyId, 7u);
+    EXPECT_TRUE(sameBits(seen.desc.previousView, first.view));
+    EXPECT_TRUE(sameBits(seen.desc.previousProjection, first.projection));
+    EXPECT_TRUE(sameBits(seen.desc.view, second.view));
+    EXPECT_TRUE(sameBits(seen.desc.projection, second.projection));  // nobody wants jitter: the game's own bits
+    EXPECT_EQ(seen.desc.jitter, glm::vec2{0.0f});
+    EXPECT_EQ(seen.desc.previousJitter, glm::vec2{0.0f});
+    EXPECT_FLOAT_EQ(seen.desc.deltaSeconds, 1.0f / 60.0f);
+
+    std::ignore = draw({});  // a frame without the view: the last matrices are two frames old, and so says the time
+    const HistoryFrame_t later = draw({first}).at(0);
+    EXPECT_TRUE(later.desc.historyValid);
+    EXPECT_TRUE(sameBits(later.desc.previousView, second.view));
+    EXPECT_FLOAT_EQ(later.desc.deltaSeconds, 2.0f / 60.0f);
+
+    for (int i = 0; i < 6; ++i) {  // pictures drawn on the side in the same frame of the host: neither time nor age
+        renderer->beginFrame({.timeSeconds = clock, .deltaSeconds = 1.0f / 60.0f});
+        renderer->endFrame();
+    }
+    const HistoryFrame_t after = draw({first}).at(0);
+    EXPECT_TRUE(after.desc.historyValid);
+    EXPECT_FLOAT_EQ(after.desc.deltaSeconds, 1.0f / 60.0f);
+
+    ViewDesc_t cut = second;
+    cut.cameraCut = true;
+    const HistoryFrame_t jumped = draw({cut}).at(0);
+    EXPECT_FALSE(jumped.desc.historyValid);
+    EXPECT_FALSE(jumped.kept);
+    EXPECT_TRUE(sameBits(jumped.desc.previousView, cut.view));  // nothing moved
+    EXPECT_TRUE(sameBits(jumped.desc.previousProjection, cut.projection));
+    EXPECT_TRUE(draw({second}).at(0).desc.historyValid);
+}
+
+TEST_F(ViewHistory, AKeptImageCountsUntilTheCameraJumpsTheSizeChangesOrTheViewIsGone) {
+    const GpuTextureHandle_t into = target();
+    ViewDesc_t desc = view(into, 7);
+    ASSERT_TRUE(settle([&] { renderer->setView(desc); }));
+    const auto expect = [&](int wanted, const ViewDesc_t& shown, const char* what) {
+        std::ignore = draw({shown});
+        EXPECT_EQ(counted(shown.target), wanted) << what;
+    };
+    ViewDesc_t cut = desc;
+    cut.cameraCut = true;
+    expect(1, cut, "a cut");
+    expect(2, desc, "after the cut");
+    expect(3, desc, "the next frame");
+    std::ignore = draw({});
+    expect(4, desc, "one frame without the view");
+    ViewDesc_t part = desc;
+    part.height = 40;
+    expect(1, part, "a new size");
+    expect(2, part, "which stays");
+    expect(1, desc, "the old size again");
+    expect(2, desc, "which stays");
+    ASSERT_TRUE(vars->set("render_scale", 0.5f).has_value());
+    vars->commit();
+    expect(1, desc, "render_scale");
+    expect(2, desc, "which stays");
+    for (int i = 0; i < 4; ++i) {
+        std::ignore = draw({});
+    }
+    expect(1, desc, "more than 3 frames without the view");
+    desc.historyId = 0;
+    expect(1, desc, "without an id nothing is kept");
+    const HistoryFrame_t seen = draw({desc}).at(0);
+    EXPECT_FALSE(seen.desc.historyValid);
+    EXPECT_TRUE(sameBits(seen.desc.previousView, desc.view));
+    EXPECT_FLOAT_EQ(seen.desc.deltaSeconds, 1.0f / 60.0f);
+}
+
+TEST_F(ViewHistory, TwoViewsOfAFrameDoNotMix) {
+    const GpuTextureHandle_t into = target(kSize * 2, kSize);
+    ViewDesc_t left = view(into, 1, 5.0f);
+    left.width = kSize;
+    ViewDesc_t right = view(into, 2, 8.0f);
+    right.width = kSize;
+    right.x = kSize;
+    ASSERT_TRUE(settle([&] { renderer->setView(left); }));
+    left.cameraCut = true;
+    std::ignore = draw({left});
+    left.cameraCut = false;
+    std::ignore = draw({left});
+    std::ignore = draw({left, right});
+    const std::vector<HistoryFrame_t> seen = draw({right, left});  // the order does not matter
+    ASSERT_EQ(seen.size(), 2u);
+    EXPECT_TRUE(sameBits(seen[0].desc.previousView, right.view));
+    EXPECT_TRUE(sameBits(seen[1].desc.previousView, left.view));
+    EXPECT_EQ(counted(into, kSize * 2, kSize / 2), 4);
+    EXPECT_EQ(counted(into, kSize * 2, kSize + kSize / 2), 2);
+
+    right.historyId = 1;
+    const std::vector<HistoryFrame_t> shared = draw({left, right});
+    ASSERT_EQ(shared.size(), 2u);
+    EXPECT_TRUE(shared[0].desc.historyValid);
+    EXPECT_FALSE(shared[1].desc.historyValid);
+    EXPECT_EQ(shared[1].desc.historyId, 0u);
+    EXPECT_TRUE(std::string{renderer->lastError()}.contains("historyId 1")) << renderer->lastError();
+    EXPECT_TRUE(draw({left}).at(0).desc.historyValid);
+}
+
+// Remembers what it was asked with.
+class CAskedLodPicker final : public ILodPicker {
+public:
+    void pick(const LodView_t& view, std::span<LodRequest_t>) override { projection = view.projection; }
+    glm::mat4 projection{0.0f};
+};
+
+TEST_F(ViewHistory, JitterMovesOnlyThePictureAndAddsUpToZero) {
+    ASSERT_TRUE(postfx->setEnabled(stack, kJitter, true)) << postfx->lastError();
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, -0.5f}, .intensity = 2.0f, .castsShadows = true}));
+    CAskedLodPicker picker;
+    renderer->setLodPicker(&picker);
+
+    // The left and the upper edge of the quad lie on the centre of pixel (20, 20), so a jitter to the right or down
+    // uncovers it.
+    const GpuTextureHandle_t into = target();
+    ViewDesc_t desc = view(into, 7);
+    desc.projection = glm::orthoRH_ZO(0.0f, 64.0f, 0.0f, 64.0f, 0.1f, 100.0f);  // one unit per pixel, y up
+    const MeshHandle_t mesh = quad();                                          // 3 x 3 around the origin
+    const std::array lods{mesh};
+    const glm::vec3 centre{20.5f + 15.0f, 64.0f - 20.5f - 15.0f, 0.0f};
+    const DrawItem_t item{.mesh = mesh, .material = material("unlit", {0.0f, 1.0f, 0.0f, 1.0f}),
+                          .transform = glm::scale(glm::translate(glm::mat4{1.0f}, centre), glm::vec3{10.0f, 10.0f, 1.0f}), .lods = lods};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(desc);
+        renderer->submit(item);
+    }));
+
+    std::vector<HistoryFrame_t> frames;
+    for (int i = 0; i < 9; ++i) {
+        frames.push_back(draw({desc}, {item}).at(0));
+        EXPECT_TRUE(sameBits(picker.projection, desc.projection)) << "LODs are picked without the jitter";
+    }
+    glm::vec2 sum{0.0f};
+    for (int i = 0; i < 8; ++i) {
+        const PostRenderDesc_t& now = frames[i].desc;
+        const PostRenderDesc_t& next = frames[i + 1].desc;
+        sum += now.jitter;
+        EXPECT_LE(std::abs(now.jitter.x), 0.5f);
+        EXPECT_LE(std::abs(now.jitter.y), 0.5f);
+        EXPECT_NE(now.jitter, next.jitter);
+        EXPECT_EQ(next.previousJitter, now.jitter);
+        EXPECT_TRUE(sameBits(next.previousProjection, now.projection));
+        EXPECT_EQ(now.sun.matrices, next.sun.matrices) << "shadows do not move with the jitter";
+        // A point of the scene is drawn `jitter` pixels to the right and down.
+        const glm::vec4 point{12.0f, 30.0f, -5.0f, 1.0f};
+        const glm::vec4 moved = now.projection * now.view * point;
+        const glm::vec4 still = desc.projection * desc.view * point;
+        EXPECT_NEAR((moved.x / moved.w - still.x / still.w) * 32.0f, now.jitter.x, 1e-3f);
+        EXPECT_NEAR((moved.y / moved.w - still.y / still.w) * -32.0f, now.jitter.y, 1e-3f);
+    }
+    EXPECT_NEAR(sum.x, 0.0f, 1e-5f);
+    EXPECT_NEAR(sum.y, 0.0f, 1e-5f);
+    EXPECT_EQ(frames[8].desc.jitter, frames[0].desc.jitter);  // the pattern repeats
+
+    // The same in perspective, where w is the distance.
+    ViewDesc_t deep = view(into, 8);
+    const PostRenderDesc_t shown = draw({deep}).at(0).desc;
+    EXPECT_NE(shown.jitter, glm::vec2{0.0f});
+    const glm::vec4 point{0.3f, 0.7f, -4.0f, 1.0f};
+    const glm::vec4 moved = shown.projection * shown.view * point;
+    const glm::vec4 still = deep.projection * deep.view * point;
+    EXPECT_NEAR((moved.x / moved.w - still.x / still.w) * 32.0f, shown.jitter.x, 1e-3f);
+    EXPECT_NEAR((moved.y / moved.w - still.y / still.w) * -32.0f, shown.jitter.y, 1e-3f);
+
+    // In the picture. Without the count effect, which paints over it: the places are those of the frames above.
+    ASSERT_TRUE(postfx->setEnabled(stack, kCount, false));
+    uint32_t uncovered = 0;
+    for (int i = 1; i <= 8; ++i) {
+        std::ignore = draw({desc}, {item});
+        const glm::vec2 jitter = frames[i % 8].desc.jitter;
+        const Pixel_t corner = pixel(graphics->readTexture(into), kSize, 20, 20);
+        const bool covered = jitter.x < 0.0f && jitter.y < 0.0f;
+        EXPECT_EQ(corner.g > 128, covered) << "jitter " << jitter.x << ", " << jitter.y;
+        uncovered += covered ? 0 : 1;
+    }
+    EXPECT_GT(uncovered, 0u);
+    EXPECT_LT(uncovered, 8u);
+
+    // Without an id: the game's own bits.
+    ASSERT_TRUE(postfx->setEnabled(stack, kCount, true));
+    desc.historyId = 0;
+    const HistoryFrame_t plain = draw({desc}, {item}).at(0);
+    EXPECT_TRUE(sameBits(plain.desc.projection, desc.projection));
+    EXPECT_EQ(plain.desc.jitter, glm::vec2{0.0f});
+}
+
+// The same scene with and without an id, when no effect wants a history: the same passes and the same picture.
+TEST_F(ViewHistory, AnIdCostsNothingWithoutAnEffectThatWantsIt) {
+    ASSERT_TRUE(postfx->setEnabled(stack, kCount, false));
+    ASSERT_TRUE(postfx->setEnabled(stack, kPostTonemap, true));
+    const GpuTextureHandle_t into = target();
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = material("unlit", {0.8f, 0.4f, 0.1f, 1.0f}),
+                                         .transform = glm::rotate(glm::mat4{1.0f}, 0.5f, {0.3f, 1.0f, 0.0f})}};
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view(into, 0));
+        renderer->submit(items);
+    }));
+    const RenderStats_t before = renderer->stats();
+    const PostFxStats_t postBefore = postfx->stats();
+    const std::vector<std::byte> picture = graphics->readTexture(into);
+    for (int i = 0; i < 3; ++i) {
+        std::ignore = draw({view(into, 7)}, items);
+        EXPECT_TRUE(graphics->readTexture(into) == picture);
+    }
+    EXPECT_EQ(renderer->stats().passes, before.passes);
+    EXPECT_EQ(renderer->stats().drawCalls, before.drawCalls);
+    EXPECT_EQ(postfx->stats().passes, postBefore.passes);
+    EXPECT_LE(postfx->stats().targets, postBefore.targets);
 }
 
 // --- the sun's shadows in a post effect ---

@@ -70,12 +70,14 @@ EShaderStage stageOf(EShaderKind kind) {
     return EShaderStage::kFragment;
 }
 
-uint32_t passExtent(uint32_t fixed, uint32_t input, const PostPassDesc_t& pass) {
+// sideHalvings: of this side alone, on top of those of the pass.
+uint32_t passExtent(uint32_t fixed, uint32_t input, const PostPassDesc_t& pass, uint32_t sideHalvings) {
     if (fixed > 0) {
         return fixed;
     }
     const uint32_t full = pass.powerOfTwo ? std::bit_ceil(input) : input;
-    return std::max(pass.halvings < 32 ? full >> pass.halvings : 0u, 1u);
+    const uint64_t halvings = uint64_t{pass.halvings} + sideHalvings;
+    return std::max(halvings < 32 ? full >> halvings : 0u, 1u);
 }
 
 glm::vec4 sizeVector(const PostImage_t& image) {
@@ -814,7 +816,8 @@ uint32_t CPostFx::setupPass(const PostEffect_t& effect, const PostPassDesc_t& de
                                       .stack = m_frame.desc->stack,
                                       .frame = m_frame.desc,
                                       .imageSizes = imageSizes,
-                                      .historyValid = pass.historyValid},
+                                      .historyValid = pass.historyValid,
+                                      .effect = effect.name},
                                      block, desc.user);
     if (used > block.size()) {
         fail(std::format("effect '{}': the setup of pass '{}' returned {} bytes, at most {}: the pass is skipped", effect.name,
@@ -831,7 +834,7 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
     std::vector<glm::uvec2> sizes;
     for (const PostPassDesc_t& desc : effect.prePasses) {
         const glm::uvec2 full = desc.sourceSize ? glm::uvec2{last.source.width, last.source.height} : m_frame.inputSize;
-        sizes.emplace_back(passExtent(desc.width, full.x, desc), passExtent(desc.height, full.y, desc));
+        sizes.emplace_back(passExtent(desc.width, full.x, desc, desc.widthHalvings), passExtent(desc.height, full.y, desc, desc.heightHalvings));
     }
     const std::vector<PostImage_t> kept = keptImages(index, sizes, last.historyValid);
     const std::vector<PostImage_t> reads = readImages(effect);

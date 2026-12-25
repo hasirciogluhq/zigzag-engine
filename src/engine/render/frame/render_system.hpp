@@ -7,6 +7,7 @@
 #include "engine/render/api.hpp"
 #include "engine/render/draw/draw_batches.hpp"
 #include "engine/render/frame/scene_depth.hpp"
+#include "engine/render/frame/view_history.hpp"
 #include "engine/render/overlay/debug_lines.hpp"
 #include "engine/render/overlay/world_text.hpp"
 #include "engine/render/resources/dynamic_buffer.hpp"
@@ -74,6 +75,13 @@ private:
         float nearPlane = 0.1f;
         float farPlane = 100.0f;
         bool orthographic = false;
+        // What is drawn with: desc.projection, moved by the jitter when an effect wants it. Culling, LODs, lights and
+        // shadows use desc.projection, so nothing flickers with the jitter.
+        glm::mat4 projection{1.0f};
+        ViewHistory_t now;
+        ViewHistory_t last;  // `now` when there is no history
+        bool historyValid = false;
+        float deltaSeconds = 0.0f;  // since the last frame of the view
         LightingFrame_t lighting;
         std::vector<Batch_t> color;
         std::vector<std::vector<Batch_t>> shadows;  // per lighting.shadowViews
@@ -97,6 +105,7 @@ private:
     void ensureShadowPasses(EGpuFormat format, float biasConstant, float biasSlope);
     void addItem(const DrawItem_t& item);
     void resolveViews(const std::optional<GpuFrame_t>& frame);
+    void resolveHistory(View_t& view);
     void prepareLighting();
     void cullViews();
     void selectViewItems();
@@ -162,6 +171,8 @@ private:
     std::vector<uint32_t> m_pickedLods;                  // per item, for the current camera view; empty: no picker
     std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> m_staticDraws;  // scratch
     size_t m_lastPreparedView = 0;
+    CViewHistories m_histories;
+    bool m_sharedHistoryReported = false;  // two views with one historyId are reported once
 
     RenderCaps_t m_caps;
     RenderStats_t m_stats;

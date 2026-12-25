@@ -91,7 +91,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     graphics.beginRenderPass(pass);
     ++m_stats.passes;
 
-    const MaterialViewBlock_t block = viewBlock(view.desc.projection * view.desc.view, view.eye, m_frame.timeSeconds,
+    const MaterialViewBlock_t block = viewBlock(view.projection * view.desc.view, view.eye, m_frame.timeSeconds,
                                                 m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
     graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
     graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
@@ -114,7 +114,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
         recordBatches(context, std::span{view.color.begin(), next});
         graphics.endRenderPass();
         context.sceneDepth = m_sceneDepth.record(graphics, *m_shaders, m_targets, depth, view.hdrWidth, view.hdrHeight,
-                                                 view.desc.projection, m_stats, m_lastError);
+                                                 view.projection, m_stats, m_lastError);
         context.sceneDepthSampler = m_sceneDepth.sampler();
         pass.colors[0].load = EGpuLoadOp::kLoad;
         pass.depth.load = EGpuLoadOp::kLoad;
@@ -131,6 +131,9 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     graphics.endRenderPass();
 
     resolveOutput(view, hdr, depth);
+    if (view.desc.historyId != 0) {
+        m_histories.store(view.now);
+    }
 }
 
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
@@ -150,7 +153,14 @@ void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextu
                                      .orthographic = view.orthographic},
                           .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
                           .view = view.desc.view,
-                          .projection = view.desc.projection};
+                          .projection = view.projection,
+                          .previousView = view.last.view,
+                          .previousProjection = view.last.projection,
+                          .jitter = view.now.jitter,
+                          .previousJitter = view.last.jitter,
+                          .deltaSeconds = view.deltaSeconds,
+                          .historyId = view.desc.historyId,
+                          .historyValid = view.historyValid};
     if (view.wholeTarget) {
         post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
         post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;
@@ -190,6 +200,7 @@ void CRenderSystem::endFrame() {
         began = frame.has_value();
     }
 
+    m_histories.advance(m_frame.timeSeconds, m_frame.deltaSeconds);
     resolveViews(frame);
     if (!m_views.empty()) {
         prepareLighting();

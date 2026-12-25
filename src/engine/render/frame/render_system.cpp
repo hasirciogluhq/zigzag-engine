@@ -110,6 +110,8 @@ void CRenderSystem::shutdown() {
     m_viewItems.clear();
     m_viewItemRanges.clear();
     m_instances.clear();
+    m_histories.clear();
+    m_sharedHistoryReported = false;
     for (auto& tables : m_tables) {
         for (PreparedTable_t& table : tables) {
             table = {};
