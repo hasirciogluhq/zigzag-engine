@@ -16,6 +16,21 @@ xmake test
 
 Requirements and platform notes are in [docs/building.md](docs/building.md).
 
+## Use it in a game
+
+```lua
+add_repositories("zigzag https://github.com/hasirciogluhq/zigzag-engine.git")
+add_requires("zigzag-engine", {configs = {preset = "3d", audio = false}})
+
+target("mygame")
+    set_kind("binary")
+    add_rules("@zigzag-engine/game")
+    add_files("src/*.cpp")
+    add_packages("zigzag-engine")
+```
+
+Every [release](https://github.com/hasirciogluhq/zigzag-engine/releases) also has ready-made Windows and Linux archives for CMake, Visual Studio and any other build tool: [docs/sdk.md](docs/sdk.md).
+
 ## Documentation
 
 Everything is under [docs/](docs/README.md):
@@ -24,6 +39,8 @@ Everything is under [docs/](docs/README.md):
 | --- | --- |
 | [Architecture](docs/architecture.md) | Layout, modules, the interface system |
 | [Building](docs/building.md) | Toolchain, libraries, platforms, shipping a game |
+| [Using the engine](docs/sdk.md) | xmake package and rules, choosing modules, SDK archives, CMake, MSBuild |
+| [Releasing](docs/releasing.md) | Versions, changelog, CI |
 | [Testing](docs/testing.md) | Unit and end-to-end tests |
 | [Platform](docs/platform.md) | Window, displays, input devices, system |
 | [Graphics](docs/graphics.md), [shaders](docs/shaders.md), [materials](docs/materials.md), [lighting](docs/lighting.md), [post effects](docs/postfx.md) | The GPU and everything a picture is made of |

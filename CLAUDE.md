@@ -46,7 +46,9 @@ src/engine/          interface/ (static lib: registry + all i_*.hpp), core/ (cor
                      gui/ debugui/ profiler/ (one DLL each)
 src/tests/           unit/ (no module loaded), e2e/ (loads the real DLLs through their interfaces)
 tools/               pack/ (zigzag_pack: folders -> one pack file, `docs/files.md`)
-xmake/rules/         game.lua: the build rule games apply (debug: loose assets, release: packs; `docs/building.md`)
+xmake/               modules.lua (table of modules: options, packages, presets), rules/ (what games apply: game, module),
+                     tasks/ + scripts/ (`xmake sdk`)
+packages/ sdk/       the xmake package recipe; CMake / MSBuild / pkg-config files of the SDK archive (`docs/sdk.md`)
 assets/              engine shaders (shaders/*.hlsl), fonts, and test fixtures (models/, 2d/, materials/, gui/)
 docs/                documentation
 ```
@@ -72,4 +74,4 @@ Output: `out/<plat>-<arch>-<mode>/{engine,tools,tests,logs}`. Assimp comes from 
 
 ## Commits
 
-Only when asked. Short messages that say what changed.
+Only when asked. Short messages that say what changed, starting with a type (`feat:`, `fix:`, `docs:`, `ci:`, ...): release-please makes the version and the changelog from them (`docs/releasing.md`).

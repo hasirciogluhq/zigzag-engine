@@ -25,7 +25,7 @@ Thanks for helping. By taking part you agree to the [Code of Conduct](CODE_OF_CO
 
 ## Commits and pull requests
 
-- Short commit messages that say what changed.
+- Short commit messages that say what changed, starting with a type: `feat:`, `fix:`, `perf:`, `build:`, `docs:`, `refactor:`, `test:`, `ci:` or `chore:`. The version and the changelog are made from them ([docs/releasing.md](docs/releasing.md)).
 - In the pull request, say what changed, why, and how you tested it.
 
 ## License

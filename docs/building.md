@@ -40,9 +40,26 @@ Build only the engine and its tests (skips `./example-game`): `xmake build unit_
 
 Output goes to `out/<plat>-<arch>-<mode>/{engine,tools,tests,logs}`.
 
+A checkout inside another xmake project (a git worktree, a submodule) needs `-P .` after the action (`xmake f -P . ...`): xmake otherwise takes the outer project.
+
+## Choosing modules
+
+```
+xmake f --preset=server                    # full (default), 3d, 2d or server
+xmake f --preset=3d --audio=n --engine=y   # one option per module: y, n or auto (the preset decides)
+xmake f --tests=n --tools=n --example=n    # leave out the tests, zigzag_pack, example-game/
+```
+
+- `xmake/modules.lua` is the table behind it: the modules, the libraries they link, the modules they need, the presets.
+- A module turns on what it needs. It is left out when something it needs is turned off.
+- `log`, `threads` and `files` are always built. `--tools=y` brings `compression`.
+- Only the libraries of modules that are on are downloaded.
+- `e2e_tests` and `example-game/` need every module: they exist only in a full build.
+- Windows: everything uses the DLL runtime (`/MD`, debug `/MDd`), because standard types cross module borders.
+
 ## Shipping a game
 
-`xmake/rules/game.lua` is the build rule of a game that uses the engine as an xmake package:
+`xmake/rules/game.lua` is the build rule of a game that uses the engine as an xmake package ([sdk.md](sdk.md)):
 
 ```lua
 add_requires("zigzag-engine")
@@ -55,6 +72,7 @@ target("mygame")
     set_values("zigzag.assets", "assets")              -- folders of files (default: assets); a later one wins
     set_values("zigzag.exclude", "*.psd", "source/*")  -- optional: never shipped
     set_values("zigzag.files", "LICENSE.txt")          -- optional: copied as they are next to the executable
+    set_values("zigzag.modules", "render", "physics")  -- optional: only these modules and what they need
 ```
 
 The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care which build it is:
@@ -70,26 +88,7 @@ The game calls `mountGameFiles(host)` ([host.md](host.md)) and does not care whi
 - **Linux, Windows:** the rule copies the modules but not the system libraries they need; not run there yet.
 - The debug file `assets.mounts` holds paths of the build machine: never ship a debug build.
 
-### In a package recipe
-
-The recipe must install the tool, the engine's assets and the rule next to the modules:
-
-```lua
-on_install(function (package)
-    local targets = {"zigzag_pack"}                                      -- -> bin/zigzag_pack
-    for _, dir in ipairs(os.dirs("src/engine/*")) do
-        table.insert(targets, path.filename(dir))                        -- -> lib/
-    end
-    import("package.tools.xmake").install(package, {kind = "shared"}, {target = targets})
-    os.cp("assets/shaders", package:installdir("assets"))                -- -> engine.pack
-    os.cp("assets/fonts", package:installdir("assets"))
-    os.rm(path.join(package:installdir("assets"), "shaders", "test_*"))  -- test fixtures
-    os.cp("xmake/rules/*.lua", package:installdir("rules"))              -- -> add_rules("@zigzag-engine/game")
-    -- ... and the headers of interface, core and host
-end)
-```
-
-xmake loads the files in a package's `rules/` folder by itself; the package must be called `zigzag-engine`.
+The package recipe is `packages/z/zigzag-engine/xmake.lua` ([sdk.md](sdk.md)); `xmake install -o <folder>` puts everything it needs into a folder. xmake loads the files in a package's `rules/` folder by itself.
 
 ## Platforms
 

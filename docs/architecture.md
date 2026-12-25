@@ -25,7 +25,9 @@ src/
     unit/            no module loaded: core.dll + interface code
     e2e/             loads the real DLLs and uses them through interfaces
 tools/               command line programs for building games: pack/ (zigzag_pack, files.md)
-xmake/rules/         build rules for games, installed by the package recipe (building.md, "Shipping a game")
+xmake/               modules.lua (the table of modules), rules/ (build rules for games), tasks/ and scripts/ (`xmake sdk`)
+packages/            the xmake package recipe: this repository is a package repository (sdk.md)
+sdk/                 CMake, pkg-config and MSBuild files and license texts of the SDK archive (sdk.md)
 assets/              engine files: shaders/ (HLSL), fonts/, and test fixtures (models/, 2d/, materials/, gui/)
 docs/                this documentation
 ```
@@ -164,7 +166,7 @@ zigzag::exitProcess(log, 0);
 
 1. `src/engine/<name>/{api.hpp,module.cpp,...}` with the implementation class.
 2. The interface in `src/engine/interface/i_<name>.hpp`.
-3. A shared `target` in `xmake.lua`.
+3. A row in `xmake/modules.lua` (its libraries, the modules it needs) and, when a preset should have it, its name there; its name in the module list of `packages/z/zigzag-engine/xmake.lua`. The option, the target and the SDK follow from the row.
 4. A row in `src/tests/e2e/modules_test.cpp` and its own `src/tests/e2e/<name>_test.cpp`.
 5. A page (or a section) under `docs/`.
 

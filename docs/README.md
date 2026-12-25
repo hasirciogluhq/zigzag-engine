@@ -5,6 +5,8 @@
 | [architecture.md](architecture.md) | Source layout, the modules, the CreateInterface system, how a host loads the engine |
 | [host.md](host.md) | The `host` library: start the engine, mount the game's files, offline / listen / client / dedicated sessions, wiring of the drawing modules |
 | [building.md](building.md) | Toolchain, libraries, build commands, output folders, shipping a game, platform status |
+| [sdk.md](sdk.md) | Using the engine in a project: xmake package and rules, choosing modules, the SDK archives, CMake, MSBuild, pkg-config |
+| [releasing.md](releasing.md) | Versions, changelog, release candidates, what CI checks |
 | [testing.md](testing.md) | Unit and end-to-end tests: where they live, how to run and write them |
 | [platform.md](platform.md) | `platform.dll`: window, displays, events, keyboard, mouse, gamepads, touch, sensors, clipboard, system, dialogs |
 | [graphics.md](graphics.md) | `graphics.dll`: the only GPU owner (device, textures, buffers, pipelines, passes, read-back) |
