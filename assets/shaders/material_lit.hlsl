@@ -130,6 +130,17 @@ float4 fragment_rim(MeshOut_t input) : SV_Target0 {
 }
 #endif
 
+#if defined(ZIGZAG_FRAGMENT) && defined(ZIGZAG_PASS_SURFACE)
+float4 fragment_surface(MeshOut_t input) : SV_Target0 {
+    Surface_t s = readSurface(input);
+#ifdef ZIGZAG_ALPHA_TEST
+    clip(s.alpha - alpha_cutoff);
+#endif
+    float metal = dot(s.albedo, float3(0.2126, 0.7152, 0.0722));
+    return surfaceOutput(s.normal, s.roughness, lerp(specular, metal, s.metallic));
+}
+#endif
+
 #ifdef ZIGZAG_FRAGMENT
 // Depth and shadow passes: no colour; alpha-tested templates cut their holes.
 void fragment_depth(MeshOut_t input) {

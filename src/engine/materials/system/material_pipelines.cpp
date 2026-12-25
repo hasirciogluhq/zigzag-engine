@@ -17,7 +17,20 @@ namespace {
 using material_templates::kErrorIndex;
 using material_templates::kFallbackIndex;
 
-constexpr std::array<const char*, kMaterialPassCount> kPassDefines{"ZIGZAG_PASS_COLOR", "ZIGZAG_PASS_DEPTH", "ZIGZAG_PASS_SHADOW"};
+// By EMaterialPass.
+constexpr std::array kPassDefines{"ZIGZAG_PASS_COLOR", "ZIGZAG_PASS_DEPTH", "ZIGZAG_PASS_SHADOW", "ZIGZAG_PASS_SURFACE"};
+
+// "": the renderer binds everything the surface shader reads. It has no lights in that pass.
+std::string surfaceFault(const ShaderReflection_t* fragment) {
+    if (fragment == nullptr) {
+        return {};
+    }
+    const bool lights = fragment->samplerCount() > kMaterialFirstLightingTextureSlot || !fragment->storageBuffers.empty() ||
+                        fragment->uniformBufferCount() > kMaterialLightSlot;
+    return lights ? "the surface shader reads lights: include lighting.hlsli only #ifdef ZIGZAG_PASS_COLOR, and use fragment uniform "
+                    "blocks b0 and b1 and textures t0 to t7 only"
+                  : "";
+}
 
 uint32_t byteSize(EMaterialParamType type) {
     switch (type) {
@@ -71,7 +84,7 @@ uint64_t sortKey(EMaterialQueue queue, uint32_t entry, uint32_t textures, uint32
 
 GpuPipelineDesc_t pipelineDesc(const MaterialTemplateDesc_t& material, const MaterialPassDesc_t& pass) {
     const MaterialRenderState_t& state = material.state;
-    const bool color = pass.kind == EMaterialPass::kColor;
+    const bool color = pass.kind == EMaterialPass::kColor || pass.kind == EMaterialPass::kSurface;  // the material's own state
     const bool hasDepth = pass.depthFormat != EGpuFormat::kUndefined;
     GpuPipelineDesc_t desc;
     desc.vertexLayout = pass.vertexLayout;
@@ -109,7 +122,7 @@ void CMaterialSystem::warmStandIns() {
 ShaderId_t CMaterialSystem::requestShader(uint32_t templateIndex, EMaterialPass pass, EMaterialVariant variant, bool vertex,
                                           bool noVertexInput) {
     const MaterialTemplateDesc_t& desc = m_templates[templateIndex].desc;
-    const MaterialShaderDesc_t& shader = desc.passes[static_cast<std::size_t>(pass)];
+    const MaterialShaderDesc_t& shader = material_templates::shaderOf(desc, pass);
     const bool standIn = templateIndex == kFallbackIndex || templateIndex == kErrorIndex;
     ShaderOptions_t options{.kind = vertex ? EShaderKind::kVertex : EShaderKind::kFragment,
                             .entry = vertex ? shader.vertexEntry : shader.fragmentEntry,
@@ -131,11 +144,39 @@ ShaderId_t CMaterialSystem::requestShader(uint32_t templateIndex, EMaterialPass 
         options.defines.push_back({.name = "ZIGZAG_SCENE_DEPTH"});
     }
     options.defines.insert(options.defines.end(), shader.defines.begin(), shader.defines.end());
-    const ShaderId_t id = m_shaders->load(shader.shader, options);
+    return loadShader(shader.shader, options);
+}
+
+ShaderId_t CMaterialSystem::loadShader(const std::string& file, const ShaderOptions_t& options) {
+    const ShaderId_t id = m_shaders->load(file, options);
     if (id != 0) {
         m_requested.insert(id);
     }
     return id;
+}
+
+// A template without a surface shader: the vertex shader of its colour pass, which alone knows where its vertices go, with a
+// fragment shader of the engine that reads only the position on the screen.
+void CMaterialSystem::requestSurfaceFallback(Entry_t& entry) {
+    entry.vertex = requestShader(entry.templateIndex, EMaterialPass::kColor, entry.variant, true, false);
+    entry.fragment = loadShader("material_fallback", {.kind = EShaderKind::kFragment, .entry = "fragment_surface",
+                                                      .defines = {{.name = kPassDefines[static_cast<std::size_t>(EMaterialPass::kSurface)]}}});
+}
+
+void CMaterialSystem::reportSurfaceFallback(uint32_t templateIndex) {
+    Template_t& t = m_templates[templateIndex];
+    if (t.surfaceReported || templateIndex == kFallbackIndex || templateIndex == kErrorIndex || !t.desc.surface.shader.empty() ||
+        !material_templates::hasSurface(t.desc)) {
+        return;
+    }
+    t.surfaceReported = true;
+    if (t.desc.state.queue == EMaterialQueue::kAlphaTest) {
+        ZIGZAG_LOG_WARN("materials", "{}: missing in the surface pass, its holes are not known: set MaterialTemplateDesc_t::surface to a "
+                        "shader that clips and returns surfaceOutput() (docs/materials.md)", t.desc.name);
+    } else {
+        ZIGZAG_LOG_INFO("materials", "{}: the surface pass draws the normals of its triangles and roughness 1: set "
+                        "MaterialTemplateDesc_t::surface for its own (docs/materials.md)", t.desc.name);
+    }
 }
 
 void CMaterialSystem::onShaderChanged(ShaderId_t id, void* user) {
@@ -178,9 +219,14 @@ uint32_t CMaterialSystem::entryFor(uint32_t templateIndex, uint32_t passIndex, E
     Entry_t entry{.templateIndex = templateIndex, .passIndex = passIndex, .variant = variant};
     entry.name = t.desc.name + "/" + pass.name;
     entry.revision = m_nextRevision++;
+    if (pass.kind == EMaterialPass::kSurface) {
+        reportSurfaceFallback(templateIndex);
+    }
     if (material_templates::skippedIn(t.desc, pass.kind)) {
         entry.status = EMaterialStatus::kSkipped;
         entry.dirty = false;
+    } else if (pass.kind == EMaterialPass::kSurface && t.desc.surface.shader.empty()) {
+        requestSurfaceFallback(entry);
     } else {
         const bool noInput = pass.vertexLayout.attributeCount == 0;
         entry.vertex = requestShader(templateIndex, pass.kind, variant, true, noInput);
@@ -237,6 +283,13 @@ void CMaterialSystem::resolve(Entry_t& entry) {
 
 void CMaterialSystem::build(Entry_t& entry, uint32_t vertexVersion, uint32_t fragmentVersion) {
     std::string error;
+    if (m_passes[entry.passIndex].desc.kind == EMaterialPass::kSurface) {
+        if (std::string fault = surfaceFault(m_shaders->reflection(entry.fragment)); !fault.empty()) {
+            const ShaderInfo_t info = m_shaders->info(entry.fragment);
+            markFailed(entry, info.name + " (" + info.options.entry + "): " + fault);
+            return;
+        }
+    }
     const GpuShaderHandle_t vertex = gpuShader(entry.vertex, vertexVersion, EShaderStage::kVertex, error);
     const GpuShaderHandle_t fragment = gpuShader(entry.fragment, fragmentVersion, EShaderStage::kFragment, error);
     if (!vertex.valid() || !fragment.valid()) {

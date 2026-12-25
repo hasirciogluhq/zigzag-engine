@@ -36,6 +36,27 @@ float3 applyFog(float3 color, float3 worldPosition) {
     return lerp(fog.rgb, color, exp(-dist * fog.a));
 }
 
+#ifdef ZIGZAG_FRAGMENT
+// What the fragment shader of the surface pass returns (MaterialTemplateDesc_t::surface, ZIGZAG_PASS_SURFACE). Post effects
+// read it through "postfx_surface.hlsli", which explains the channels.
+//   normal       world space, any length above 0: the one the material is lit with
+//   reflectance  0..1, brightness of the mirror colour at normal incidence: about 0.04 for stone, plastic and wood, for metal
+//                the brightness of its colour
+float4 surfaceOutput(float3 normal, float roughness, float reflectance) {
+    float size = abs(normal.x) + abs(normal.y) + abs(normal.z);
+    normal = size > 0.0 ? normal / size : float3(0.0, 0.0, 1.0);  // a mesh without normals
+    if (normal.z < 0.0) {
+        normal.xy = (1.0 - abs(normal.yx)) * float2(normal.x >= 0.0 ? 1.0 : -1.0, normal.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return float4(normal.xy, saturate(roughness), clamp(reflectance, 0.001, 1.0));  // 0 means unknown
+}
+
+// For a material that does not know its reflectance.
+float4 surfaceOutput(float3 normal, float roughness) {
+    return float4(surfaceOutput(normal, roughness, 1.0).rgb, 0.0);
+}
+#endif
+
 #ifdef ZIGZAG_VERTEX
 
 #ifndef ZIGZAG_INSTANCED

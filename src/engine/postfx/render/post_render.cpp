@@ -48,6 +48,9 @@ struct ViewUniforms_t {
     glm::mat4 projection{1.0f};
     glm::mat4 inverseView{1.0f};
     glm::mat4 inverseProjection{1.0f};
+    glm::mat4 previousView{1.0f};
+    glm::mat4 previousProjection{1.0f};
+    glm::vec4 jitter{0.0f};
 };
 
 // The uniform blocks of a compute shader by their HLSL names; any other is the pass's own.
@@ -175,6 +178,15 @@ bool CPostFx::createSolids(const PostEffect_t& effect) {
         }
         return solid.valid();
     };
+    if (hasFlag(effect.needs, EPostNeed::kSurface) && m_graphics != nullptr && !m_noSurface.valid()) {
+        const uint64_t pixel = glm::packHalf4x16(glm::vec4{0.0f, 0.0f, 1.0f, -1.0f});  // decodeSurface(): not drawn
+        m_noSurface = m_graphics->createTexture({.width = 1, .height = 1, .format = EGpuFormat::kRgba16Float, .debugName = "postfx no surface"},
+                                                std::as_bytes(std::span{&pixel, 1}));
+        if (!m_noSurface.valid()) {
+            fail("registerEffect '" + effect.name + "': a 1x1 image failed: " + m_graphics->lastError());
+            return false;
+        }
+    }
     return std::ranges::all_of(effect.prePasses, [&](const PostPassDesc_t& pass) {
         const bool volume = pass.depth > 1;
         return (!volume || make(m_whiteVolume, 255, true)) && (!pass.keep || make(volume ? m_zeroVolume : m_zero, 0, volume));
@@ -206,6 +218,7 @@ void CPostFx::releaseResources() {
         m_graphics->destroy(m_zero);
         m_graphics->destroy(m_whiteVolume);
         m_graphics->destroy(m_zeroVolume);
+        m_graphics->destroy(m_noSurface);
     }
     for (PostEffect_t& effect : m_effects) {
         for (PostShader_t& shader : effect.shaders) {
@@ -222,6 +235,7 @@ void CPostFx::releaseResources() {
     m_zero = {};
     m_whiteVolume = {};
     m_zeroVolume = {};
+    m_noSurface = {};
     m_pipelines.clear();
     m_targets.clear();
     m_kept.clear();
@@ -791,6 +805,18 @@ std::vector<PostImage_t> CPostFx::readImages(const PostEffect_t& effect) const {
     return images;
 }
 
+PostImage_t CPostFx::surfaceImage() const {
+    const GpuTextureInfo_t info = m_graphics->textureInfo(m_frame.desc->surface);
+    PostImage_t image{.texture = m_noSurface, .width = 1, .height = 1, .format = EGpuFormat::kRgba16Float, .unfiltered = true};
+    if (info.width > 0) {
+        image.texture = m_frame.desc->surface;
+        image.width = info.width;
+        image.height = info.height;
+        image.format = info.format;
+    }
+    return image;
+}
+
 // Keeps the image until the end of this render(), in place of an earlier one of the name.
 void CPostFx::publish(std::string_view name, const PostImage_t& image) {
     const auto found = std::ranges::find(m_published, name, &PostPublished_t::name);
@@ -843,6 +869,9 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
         std::vector<PostImage_t> list = wanted.empty() ? images : std::vector<PostImage_t>{};
         for (const uint32_t image : wanted) {
             list.push_back(images[image]);
+        }
+        if (hasFlag(effect.needs, EPostNeed::kSurface)) {
+            list.push_back(surfaceImage());
         }
         list.insert(list.end(), reads.begin(), reads.end());
         list.insert(list.end(), kept.begin(), kept.end());
@@ -986,7 +1015,10 @@ void CPostFx::bindView(EShaderStage stage, uint32_t slot) {
     const ViewUniforms_t uniforms{.view = desc.view,
                                   .projection = desc.projection,
                                   .inverseView = glm::inverse(desc.view),
-                                  .inverseProjection = glm::inverse(desc.projection)};
+                                  .inverseProjection = glm::inverse(desc.projection),
+                                  .previousView = desc.previousView,
+                                  .previousProjection = desc.previousProjection,
+                                  .jitter = glm::vec4{desc.jitter, desc.previousJitter}};
     m_graphics->setUniforms(stage, slot, uniforms);
 }
 
@@ -1018,7 +1050,7 @@ void CPostFx::bindImage(const PostPass_t& pass, EShaderStage stage, uint32_t slo
         const PostImage_t& read = pass.images[image - kPostPassImageSlot];
         texture = read.texture;
         missing = read.depth > 1 ? m_whiteVolume : m_white;
-        sampler = isFloat32Format(read.format) ? m_pointSampler : m_linearSampler;
+        sampler = read.unfiltered || isFloat32Format(read.format) ? m_pointSampler : m_linearSampler;
     }
     if (!texture.valid() || m_graphics->textureInfo(texture).width == 0) {
         texture = missing;

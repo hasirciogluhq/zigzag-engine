@@ -43,6 +43,7 @@ MaterialTemplateDesc_t litDesc() {
                      {.name = "normal_map", .defaultTexture = EMaterialTextureDefault::kFlatNormal},
                      {.name = "metallic_roughness_map", .defaultTexture = EMaterialTextureDefault::kWhite},
                      {.name = "occlusion_map", .defaultTexture = EMaterialTextureDefault::kWhite}};
+    desc.surface = {.shader = "material_lit", .fragmentEntry = "fragment_surface"};
     desc.state.cull = EGpuCullMode::kNone;  // today's materials are double sided by default
     return desc;
 }
@@ -60,6 +61,7 @@ MaterialTemplateDesc_t unlitDesc() {
     desc.parameters = {param("base_color", EMaterialParamType::kColor, glm::vec4{1.0f}),
                        param("emissive", EMaterialParamType::kVec3, glm::vec4{0.0f}), scalar("alpha_cutoff", 0.5f)};
     desc.textures = {{.name = "base_color_map", .defaultTexture = EMaterialTextureDefault::kWhite}};
+    desc.surface = {.shader = "material_unlit", .fragmentEntry = "fragment_surface"};
     desc.state.cull = EGpuCullMode::kNone;
     return desc;
 }
@@ -136,8 +138,21 @@ std::optional<std::string> validate(const MaterialTemplateDesc_t& desc) {
     return std::nullopt;
 }
 
+const MaterialShaderDesc_t& shaderOf(const MaterialTemplateDesc_t& desc, EMaterialPass pass) {
+    return pass == EMaterialPass::kSurface ? desc.surface : desc.passes[static_cast<std::size_t>(pass)];
+}
+
+bool hasSurface(const MaterialTemplateDesc_t& desc) {
+    const MaterialRenderState_t& state = desc.state;
+    return (state.queue == EMaterialQueue::kOpaque || state.queue == EMaterialQueue::kAlphaTest) && state.depthWrite &&
+           state.blend == EGpuBlend::kNone;
+}
+
 bool skippedIn(const MaterialTemplateDesc_t& desc, EMaterialPass pass) {
-    if (desc.passes[static_cast<std::size_t>(pass)].shader.empty()) {
+    if (pass == EMaterialPass::kSurface) {
+        return !hasSurface(desc) || (desc.surface.shader.empty() && desc.state.queue == EMaterialQueue::kAlphaTest);
+    }
+    if (shaderOf(desc, pass).shader.empty()) {
         return true;
     }
     if (pass == EMaterialPass::kColor) {

@@ -159,6 +159,23 @@ void CRenderSystem::ensureShadowPasses(EGpuFormat format, float biasConstant, fl
     m_shadowBiasSlope = biasSlope;
 }
 
+// Registered by the first view with an effect that wants the surface.
+void CRenderSystem::ensureSurfacePasses() {
+    if (m_passes[kSurface][slotIndex(EDrawSlot::kStatic)].valid()) {
+        return;
+    }
+    constexpr std::array kNames{"render-surface", "render-surface-skinned", "render-surface-instanced"};
+    for (size_t slot = 0; slot < slotIndex(EDrawSlot::kFullscreen); ++slot) {
+        MaterialPassDesc_t desc{.name = kNames[slot],
+                                .kind = EMaterialPass::kSurface,
+                                .vertexLayout = slotVertexLayout(static_cast<EDrawSlot>(slot)),
+                                .colorTargetCount = 1,
+                                .depthFormat = m_depthFormat};
+        desc.colorFormats[0] = kSurfaceFormat;
+        m_passes[kSurface][slot] = m_materials->registerPass(desc);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // meshes
 // ---------------------------------------------------------------------------

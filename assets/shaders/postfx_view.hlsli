@@ -22,6 +22,11 @@ cbuffer PostView_t : register(POST_VIEW_SLOT, POST_UNIFORM_SPACE) {
     float4x4 postProjection;         // view -> clip
     float4x4 postInverseView;        // view -> world; its last column is the eye
     float4x4 postInverseProjection;  // clip -> view
+    // Of the last frame of this view; those of this frame while postHistoryValid() is false. Both projections contain the jitter
+    // of their own frame.
+    float4x4 postPreviousView;
+    float4x4 postPreviousProjection;
+    float4 postJitter;               // how far the picture was moved, xy: this frame, zw: the last. Pixels, +x right, +y down
 };
 #endif
 

@@ -160,9 +160,7 @@ void recordBatches(const RecordContext_t& context, std::span<const Batch_t> batc
             graphics.bindPipeline(material.pipeline);
             boundPipeline = material.pipeline;
             boundMaterial = nullptr;
-            if (!context.shadow) {
-                bindLighting(graphics, context.lighting);
-            }
+            bindLighting(graphics, context.lighting);
         }
         if (batch.material != boundMaterial) {
             if (material.parameterSize > 0) {
@@ -205,8 +203,8 @@ void recordBatches(const RecordContext_t& context, std::span<const Batch_t> batc
         }
         ++stats.drawCalls;
         stats.triangles += triangles;
-        if (context.shadow) {
-            ++stats.shadowDrawCalls;
+        if (context.draws != nullptr) {
+            ++*context.draws;
         } else {
             ++stats.batches;
             stats.instances += batch.instanceCount;

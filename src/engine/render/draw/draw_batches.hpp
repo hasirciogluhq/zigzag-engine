@@ -91,9 +91,10 @@ struct RecordContext_t {
     std::span<const FrameItem_t> items;
     std::span<const glm::mat4> bones;
     GpuBufferHandle_t instanceBuffer;
-    std::span<const LightingBinding_t> lighting;  // bound after every pipeline change (colour passes)
+    std::span<const LightingBinding_t> lighting;  // bound after every pipeline change (colour passes; empty in others)
     RenderStats_t* stats = nullptr;
-    bool shadow = false;
+    // Counts the draws of a pass that is not a colour pass (a member of *stats). nullptr: batches and instances count them.
+    uint32_t* draws = nullptr;
     GpuTextureHandle_t sceneDepth;  // for materials that read it; invalid: they keep "very far"
     GpuSamplerHandle_t sceneDepthSampler;
 };

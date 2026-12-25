@@ -113,13 +113,15 @@ void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
         view.nearPlane = planes.nearPlane;
         view.farPlane = planes.farPlane;
         view.orthographic = planes.orthographic;
-        resolveHistory(view);
+        const PostNeeds_t needs = m_postfx != nullptr ? m_postfx->needs(desc.postStack, view.eye) : PostNeeds_t{};
+        view.wantsSurface = hasFlag(needs.flags, EPostNeed::kSurface);
+        resolveHistory(view, needs);
         m_views.push_back(std::move(view));
     }
 }
 
 // What the view drew last time, and the jitter of this frame.
-void CRenderSystem::resolveHistory(View_t& view) {
+void CRenderSystem::resolveHistory(View_t& view, const PostNeeds_t& needs) {
     uint32_t& id = view.desc.historyId;
     if (id != 0 && std::ranges::any_of(m_views, [id](const View_t& other) { return other.desc.historyId == id; })) {
         if (!m_sharedHistoryReported) {
@@ -133,11 +135,9 @@ void CRenderSystem::resolveHistory(View_t& view) {
     view.deltaSeconds = last != nullptr && last->elapsed > 0.0f ? last->elapsed : m_frame.deltaSeconds;
     view.now = {.id = id, .size = {view.hdrWidth, view.hdrHeight}, .outputSize = {view.rect.width, view.rect.height}, .view = view.desc.view,
                 .frames = last != nullptr ? last->frames + 1 : 0};
-    if (id != 0 && m_postfx != nullptr) {
-        if (const PostNeeds_t needs = m_postfx->needs(view.desc.postStack, view.eye); hasFlag(needs.flags, EPostNeed::kJitter)) {
-            view.now.jitter = jitterOffset(view.now.frames, needs.jitterSamples);
-            view.projection = jitterProjection(view.desc.projection, view.now.jitter, view.now.size);
-        }
+    if (id != 0 && hasFlag(needs.flags, EPostNeed::kJitter)) {
+        view.now.jitter = jitterOffset(view.now.frames, needs.jitterSamples);
+        view.projection = jitterProjection(view.desc.projection, view.now.jitter, view.now.size);
     }
     view.now.projection = view.projection;
     view.historyValid = last != nullptr && !view.desc.cameraCut && last->size == view.now.size && last->outputSize == view.now.outputSize;
@@ -301,7 +301,7 @@ void CRenderSystem::prepareMaterials(EPassKind kind) {
     }
     const bool shadow = kind == EPassKind::kShadow;
     for (const FrameItem_t& item : m_items) {
-        if (shadow && (item.fullscreen || !item.castShadow)) {
+        if ((kind != EPassKind::kColor && item.fullscreen) || (shadow && !item.castShadow)) {
             continue;
         }
         if (item.fullscreen) {
@@ -368,6 +368,12 @@ void CRenderSystem::buildViewBatches() {
         m_stats.fallbacks += counts.fallbacks;
         m_stats.notDrawn += counts.notDrawn;
         m_stats.lodDraws += counts.lodDraws;
+
+        view.surface.clear();
+        if (view.wantsSurface) {
+            input.tables = tablesOf(EPassKind::kSurface);
+            std::ignore = buildBatches(input, itemsOf(index), view.surface, m_instances);
+        }
 
         input.tables = tablesOf(EPassKind::kShadow);
         for (size_t s = 0; s < view.lighting.shadowViews.size(); ++s) {

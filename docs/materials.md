@@ -6,7 +6,7 @@ It is handed `IGraphics` (initialized), `IShaders` and optionally `IVars`; files
 
 ## Words
 
-- **Template:** a shader per pass (colour, depth, shadow) + typed parameters with defaults + textures with defaults + render state (blend, depth test / write / compare, cull, queue, cast shadow).
+- **Template:** a shader per pass (colour, depth, shadow, surface) + typed parameters with defaults + textures with defaults + render state (blend, depth test / write / compare, cull, queue, cast shadow).
 - **Instance** (`MaterialId_t`, index + generation): `create(template)`, then `setFloat / setVec / setColor / setInt / setBool / setTexture / reset` by name. Instances of one template share the template's pipelines; only the parameter block and texture set differ. A destroyed id never resolves again.
 - **Pass** (`MaterialPassId_t`): registered once by a renderer with `registerPass({kind, vertex layout, target formats, depth bias})`. Pipelines are cached per (template, pass, variant).
 - **Variant:** `EMaterialVariant::kSkinned` / `kInstanced`, compiled as the defines `ZIGZAG_SKINNED` / `ZIGZAG_INSTANCED`.
@@ -35,7 +35,7 @@ The host calls `materials->pump()` once per frame after `shaders->pump()` (hot r
 | `kReady` | the material's own pipeline | its own |
 | `kFallback` | its shader is still compiling or its file still loading | flat grey stand-in |
 | `kError` | shader, file or pipeline failed; reason in `lastError(material)` | magenta stand-in |
-| `kSkipped` | does not draw in this pass (no shader for it, transparent in depth / shadow, `castShadow` false in shadow) | invalid |
+| `kSkipped` | does not draw in this pass (no shader for it, transparent in depth / shadow / surface, `castShadow` false in shadow, alpha tested without a shader for the surface pass) | invalid |
 | `kInvalid` | stale id or pass | invalid |
 
 The stand-ins themselves compile too (requested at `initialize`); until they are ready their pipeline is invalid as well.
@@ -91,7 +91,7 @@ Colours (`kColor`) are entered as sRGB and packed linear (rgb^2.2). A parameter 
 }
 ```
 
-Every field is optional except that the result needs a colour pass shader (from `passes` or from `base`). `name` defaults to the file path. Types: `float vec2 vec3 vec4 color int bool`; texture defaults: `white black flat_normal`; blends: `none alpha premultiplied additive multiply`; queues: `background opaque alpha_test transparent overlay`; culls: `none back front`; a pass set to `null` is not drawn.
+Every field is optional except that the result needs a colour pass shader (from `passes` or from `base`). `name` defaults to the file path. Types: `float vec2 vec3 vec4 color int bool`; texture defaults: `white black flat_normal`; blends: `none alpha premultiplied additive multiply`; queues: `background opaque alpha_test transparent overlay`; culls: `none back front`; a pass set to `null` is not drawn. `passes` also takes `"surface"` (below): `null` means the engine's fallback, and a file with another colour shader than its base does not inherit the base's.
 
 ## Variables
 
@@ -123,6 +123,37 @@ color.a *= sceneDepthFade(input, fade_distance);
 
 The depth sits in texture slot 7, so such a template names at most 7 textures (`createTemplate` refuses 8, and any other queue). Templates without the flag keep all 8. Where there is no scene depth (`render2d`, or the first frames while the renderer's own shader compiles) the slot holds "very far": nothing fades. What it costs the frame: [rendering.md](rendering.md). Fixture: `assets/shaders/test_scene_depth.hlsl`.
 
+### The surface shader (normal, roughness, reflectance)
+
+Post effects with `EPostNeed::kSurface` read what each pixel of the opaque scene is made of. The renderer draws it in a pass of its own, only when such an effect is enabled ([rendering.md](rendering.md), "Surface pass"). `lit`, `rim` and `unlit` have the shader. A material of a game gets it with one more entry in its file:
+
+```cpp
+desc.passes[0].shader = "bricks";
+desc.surface = {.shader = "bricks", .fragmentEntry = "fragment_surface"};  // same vertex entry and defines as the colour pass
+```
+
+```hlsl
+#include "material_common.hlsli"
+#ifdef ZIGZAG_PASS_COLOR
+#include "lighting.hlsli"          // not in the surface pass: it has no lights
+#endif
+
+#ifdef ZIGZAG_PASS_SURFACE
+float4 fragment_surface(MeshOut_t input) : SV_Target0 {
+    // clip() here what fragment_main clips.
+    return surfaceOutput(brickNormal(input), roughness, 0.04);  // world normal, roughness, reflectance (or without the last)
+}
+#endif
+```
+
+- `surfaceOutput(normal, roughness, reflectance)`: the normal that the colour pass lights with, in the world; the reflectance at normal incidence, for metal the brightness of its colour. Without the last argument the reflectance is "unknown".
+- It reads the view block, the parameters and the textures of the template. One that declares the resources of `lighting.hlsli` fails with the reason in `lastError()`, and the engine's stand-in is drawn there.
+- Only templates of the opaque and alpha-test queues with `depthWrite` and without `blend` are drawn.
+- **Without `surface`** the engine draws the vertex shader of the colour pass with a fragment shader of its own: the flat normal of each triangle towards the camera, roughness 1, reflectance unknown. It follows any movement of the vertices. It is not smooth, not right where a vertex shader puts the vertices on the screen with another projection than `viewProjection` (a weapon with its own field of view: a few degrees off), and an alpha-tested material is missing, because its holes are not known. The log names each such template once.
+- C++ code that copies the description of `lit` and changes its colour shader must set or clear `surface` as well.
+
+Fixture: `assets/shaders/test_surface.hlsl`.
+
 ## Tests
 
-`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description, scene depth from a file (and "very far" without a renderer), the queue and slot rules of scene depth.
+`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description, scene depth from a file (and "very far" without a renderer), the queue and slot rules of scene depth, which surface shader a file gets. The surface pass itself: `Surface.*` in `window_test.cpp`.

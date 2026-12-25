@@ -72,6 +72,7 @@ private:
         std::string shaderError;  // the last failed pipeline of this template
         WatchId_t watch = 0;
         uint32_t loadTicket = 0;  // the newest load; older results are dropped
+        bool surfaceReported = false;  // that it has no surface shader is logged once
     };
 
     struct Pass_t {
@@ -154,6 +155,9 @@ private:
     // --- material_pipelines.cpp
     void warmStandIns();
     ShaderId_t requestShader(uint32_t templateIndex, EMaterialPass pass, EMaterialVariant variant, bool vertex, bool noVertexInput);
+    ShaderId_t loadShader(const std::string& file, const ShaderOptions_t& options);
+    void requestSurfaceFallback(Entry_t& entry);
+    void reportSurfaceFallback(uint32_t templateIndex);
     [[nodiscard]] uint32_t entryFor(uint32_t templateIndex, uint32_t passIndex, EMaterialVariant variant);
     void destroyEntries(uint32_t templateIndex);
     static void onShaderChanged(ShaderId_t id, void* user);

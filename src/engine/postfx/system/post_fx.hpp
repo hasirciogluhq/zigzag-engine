@@ -132,6 +132,7 @@ struct PostImage_t {
     bool encode = false;  // writes into it are sRGB-encoded
     bool pooled = false;  // an intermediate target (released after use)
     uint32_t depth = 1;   // > 1: 3D
+    bool unfiltered = false;  // its texels must not be mixed
 };
 
 // The image of a pass with PostPassDesc_t::keep, from one frame of a view to the next.
@@ -183,7 +184,8 @@ struct PostPass_t {
     const char* name = "postfx";
     bool sunShadow = false;     // bind postfx_sun.hlsli's block and atlas
     bool viewMatrices = false;  // bind postfx_view.hlsli's block
-    std::span<const PostImage_t> images;  // t7 on: postfx_passes.hlsli, then postfx_inputs.hlsli (reads, kept images)
+    // t7 on: postfx_passes.hlsli, postfx_surface.hlsli, postfx_inputs.hlsli (reads, kept images)
+    std::span<const PostImage_t> images;
     bool historyValid = false;            // of the kept images
     std::span<const std::byte> block;     // b1 in place of `params` (PostPassDesc_t::setup)
 };
@@ -277,6 +279,7 @@ private:
                    const PostImage_t& target);
     void runPasses(uint32_t index, std::span<const PostSetting_t* const> later, PostPass_t last);
     [[nodiscard]] std::vector<PostImage_t> readImages(const PostEffect_t& effect) const;
+    [[nodiscard]] PostImage_t surfaceImage() const;
     void publish(std::string_view name, const PostImage_t& image);
     [[nodiscard]] uint32_t setupPass(const PostEffect_t& effect, const PostPassDesc_t& desc, const PostPass_t& pass,
                                      glm::uvec2 size, std::span<std::byte> block);
@@ -313,6 +316,7 @@ private:
     GpuTextureHandle_t m_zero;
     GpuTextureHandle_t m_whiteVolume;
     GpuTextureHandle_t m_zeroVolume;
+    GpuTextureHandle_t m_noSurface;  // for a render() without PostRenderDesc_t::surface
     std::vector<PostPipeline_t> m_pipelines;
     std::vector<PostTarget_t> m_targets;
     std::vector<PostPublished_t> m_published;  // of the render() in progress

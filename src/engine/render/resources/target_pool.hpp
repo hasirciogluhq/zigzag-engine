@@ -8,8 +8,9 @@
 namespace zigzag {
 
 inline constexpr EGpuFormat kHdrFormat = EGpuFormat::kRgba16Float;
+inline constexpr EGpuFormat kSurfaceFormat = EGpuFormat::kRgba16Float;  // surfaceOutput() in material_common.hlsli
 
-enum class ETargetUse : uint8_t { kHdr, kDepth, kOutput, kSceneDepth };
+enum class ETargetUse : uint8_t { kHdr, kDepth, kOutput, kSceneDepth, kSurface };
 
 // Textures by use, size and format, kept while they are used: the HDR colour and depth of each view, the
 // intermediate image of a view that covers part of its target. Views are recorded one after another, so views of

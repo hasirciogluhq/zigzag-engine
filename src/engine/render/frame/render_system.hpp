@@ -27,8 +27,8 @@ namespace zigzag {
 //   lighting->prepare per view -> one visibility cull for every camera and shadow view -> the items and LOD meshes of
 //   each view -> materials->prepare once per material pass and variant -> sort + batch per view -> one upload
 //   (instances, lines, text) -> per view:
-//   shadow views into lighting's atlas, lighting->upload, the colour pass into a pooled HDR + depth target, postfx
-//   into the view's output.
+//   shadow views into lighting's atlas, lighting->upload, the surface pass when a post effect wants it, the colour pass
+//   into a pooled HDR + depth target, postfx into the view's output.
 // render_system.cpp: lifecycle, meshes, submission. frame_prepare.cpp: the CPU side of endFrame (views, lights,
 // culling, materials, batches). frame_record.cpp: endFrame and the passes it records.
 class RENDER_API CRenderSystem final : public IRenderer {
@@ -85,11 +85,15 @@ private:
         LightingFrame_t lighting;
         std::vector<Batch_t> color;
         std::vector<std::vector<Batch_t>> shadows;  // per lighting.shadowViews
+        bool wantsSurface = false;                  // an effect of its stack has EPostNeed::kSurface
+        std::vector<Batch_t> surface;
     };
 
-    enum class EPassKind : uint8_t { kColor, kShadow };
+    enum class EPassKind : uint8_t { kColor, kShadow, kSurface };
+    static constexpr size_t kPassKindCount = 3;
     static constexpr size_t kColor = static_cast<size_t>(EPassKind::kColor);
     static constexpr size_t kShadow = static_cast<size_t>(EPassKind::kShadow);
+    static constexpr size_t kSurface = static_cast<size_t>(EPassKind::kSurface);
 
     static constexpr char kVarScale[] = "render_scale";
     static constexpr char kVarInstancing[] = "render_instancing";
@@ -103,9 +107,10 @@ private:
     bool fail(std::string message);
     [[nodiscard]] bool registerColorPasses();
     void ensureShadowPasses(EGpuFormat format, float biasConstant, float biasSlope);
+    void ensureSurfacePasses();
     void addItem(const DrawItem_t& item);
     void resolveViews(const std::optional<GpuFrame_t>& frame);
-    void resolveHistory(View_t& view);
+    void resolveHistory(View_t& view, const PostNeeds_t& needs);
     void prepareLighting();
     void cullViews();
     void selectViewItems();
@@ -117,7 +122,9 @@ private:
     void buildViewBatches();
     void recordView(View_t& view, size_t index);
     void recordShadows(View_t& view);
-    void resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth);
+    // The view's surface image; `depth` is used for the depth test and holds nothing after it. Invalid: not wanted, or failed.
+    [[nodiscard]] GpuTextureHandle_t recordSurface(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
+    void resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface);
     [[nodiscard]] LightingView_t lightingView(const View_t& view) const;
     [[nodiscard]] bool instancingEnabled() const;
     [[nodiscard]] std::array<const PreparedTable_t*, kDrawSlotCount> tablesOf(EPassKind kind) const;
@@ -146,8 +153,8 @@ private:
     CWorldText m_worldText;
     EGpuFormat m_depthFormat = EGpuFormat::kD32Float;
 
-    // material passes by kind and slot (shadow passes have no full-screen slot)
-    std::array<std::array<MaterialPassId_t, kDrawSlotCount>, 2> m_passes{};
+    // material passes by kind and slot (shadow and surface passes have no full-screen slot)
+    std::array<std::array<MaterialPassId_t, kDrawSlotCount>, kPassKindCount> m_passes{};
     EGpuFormat m_shadowFormat = EGpuFormat::kUndefined;
     float m_shadowBiasConstant = 0.0f;
     float m_shadowBiasSlope = 0.0f;
@@ -160,7 +167,7 @@ private:
     std::vector<glm::mat4> m_bones;
     std::vector<MeshHandle_t> m_lodMeshes;  // FrameItem_t::lodOffset, lodCount
     std::vector<glm::mat4> m_instances;
-    std::array<std::array<PreparedTable_t, kDrawSlotCount>, 2> m_tables;
+    std::array<std::array<PreparedTable_t, kDrawSlotCount>, kPassKindCount> m_tables;
     std::vector<VisibilityView_t> m_cullViews;           // camera views, then every view's shadow views
     std::vector<std::vector<VisibleItem_t>> m_culled;    // per cull view
     std::vector<size_t> m_firstShadowCullView;           // per view: index of its first shadow view in m_cullViews

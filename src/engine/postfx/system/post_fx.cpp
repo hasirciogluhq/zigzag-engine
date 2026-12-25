@@ -164,6 +164,9 @@ std::vector<std::string> imageNames(const PostEffect_t& effect, std::span<const 
     for (std::size_t i = 0; i < images.size(); ++i) {
         add("postPass", i, effect.prePasses[images[i]].depth);
     }
+    if (hasFlag(effect.needs, EPostNeed::kSurface)) {
+        names.emplace_back("postSurface");
+    }
     for (std::size_t i = 0; i < effect.reads.size(); ++i) {
         add("postRead", i, 1);
     }
@@ -173,8 +176,8 @@ std::vector<std::string> imageNames(const PostEffect_t& effect, std::span<const 
     return names;
 }
 
-// Where the reads and kept images are bound differs from pass to pass, and which of the images are 3D: postfx_inputs.hlsli and
-// postfx_passes.hlsli declare them from here.
+// Where the surface, the reads and the kept images are bound differs from pass to pass, and which of the images are 3D:
+// postfx_surface.hlsli, postfx_inputs.hlsli and postfx_passes.hlsli declare them from here.
 std::vector<ShaderDefine_t> fragmentDefines(const PostEffect_t& effect, std::span<const uint32_t> images) {
     std::vector<ShaderDefine_t> defines;
     for (std::size_t i = 0; i < images.size(); ++i) {
@@ -183,6 +186,9 @@ std::vector<ShaderDefine_t> fragmentDefines(const PostEffect_t& effect, std::spa
         }
     }
     std::size_t slot = kPostPassImageSlot + images.size();
+    if (hasFlag(effect.needs, EPostNeed::kSurface)) {
+        defines.push_back({.name = "ZIGZAG_POST_SURFACE", .value = std::to_string(slot++)});
+    }
     for (std::size_t i = 0; i < effect.reads.size(); ++i) {
         defines.push_back({.name = "ZIGZAG_POST_READ" + std::to_string(i), .value = std::to_string(slot++)});
     }
@@ -194,7 +200,10 @@ std::vector<ShaderDefine_t> fragmentDefines(const PostEffect_t& effect, std::spa
 }
 
 // "": the images a pass reads are fine. A compute pass binds only what its shader names.
-std::string imagesFault(const std::vector<uint32_t>& images, std::size_t drawnBefore, std::size_t reads, std::size_t kept, bool compute) {
+std::string imagesFault(const PostEffectDesc_t& effect, const std::vector<uint32_t>& images, std::size_t drawnBefore, bool compute) {
+    const std::size_t reads = effect.reads.size();
+    const auto kept = static_cast<std::size_t>(std::ranges::count(effect.prePasses, true, &PostPassDesc_t::keep));
+    const std::size_t surface = hasFlag(effect.needs, EPostNeed::kSurface) ? 1 : 0;
     for (const uint32_t image : images) {
         if (image >= drawnBefore) {
             return std::format("reads the image of pre-pass {}, which is not drawn before it", image);
@@ -204,10 +213,10 @@ std::string imagesFault(const std::vector<uint32_t>& images, std::size_t drawnBe
     if (count > kPostMaxPassImages) {
         return std::format("reads {} pre-pass images, at most {}: list the ones it needs in 'images'", count, kPostMaxPassImages);
     }
-    const std::size_t textures = kPostPassImageSlot + count + reads + kept;
+    const std::size_t textures = kPostPassImageSlot + count + surface + reads + kept;
     if (!compute && textures > kGpuMaxTextureSlots) {
-        return std::format("needs {} textures, at most {} ({} fixed, {} pre-pass images, {} reads, {} kept images)", textures,
-                           kGpuMaxTextureSlots, kPostPassImageSlot, count, reads, kept);
+        return std::format("needs {} textures, at most {} ({} fixed, {} pre-pass images, {}{} reads, {} kept images)", textures,
+                           kGpuMaxTextureSlots, kPostPassImageSlot, count, surface > 0 ? "the surface, " : "", reads, kept);
     }
     return {};
 }
@@ -578,7 +587,6 @@ std::string CPostFx::passFault(const PostEffectDesc_t& desc) const {
     if (hasFlag(desc.needs, EPostNeed::kJitter) && desc.jitterSamples == 0) {
         return "it needs kJitter with 0 jitterSamples";
     }
-    const auto kept = static_cast<std::size_t>(std::ranges::count(desc.prePasses, true, &PostPassDesc_t::keep));
     for (std::size_t i = 0; i < desc.prePasses.size(); ++i) {
         const PostPassDesc_t& pass = desc.prePasses[i];
         const std::string label = std::format("pre-pass {} ('{}') ", i, pass.entry);
@@ -594,13 +602,12 @@ std::string CPostFx::passFault(const PostEffectDesc_t& desc) const {
               !m_graphics->supportsFormat(pass.format, EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled)))) {
             return label + "has a format that this device cannot draw into and sample";
         }
-        if (const std::string fault = imagesFault(pass.images, i, desc.reads.size(), kept, pass.compute); !fault.empty()) {
+        if (const std::string fault = imagesFault(desc, pass.images, i, pass.compute); !fault.empty()) {
             return label + fault;
         }
     }
     if (!desc.imagesOnly) {
-        if (const std::string fault = imagesFault(desc.images, desc.prePasses.size(), desc.reads.size(), kept, false);
-            !fault.empty()) {
+        if (const std::string fault = imagesFault(desc, desc.images, desc.prePasses.size(), false); !fault.empty()) {
             return "its own pass " + fault;
         }
     }

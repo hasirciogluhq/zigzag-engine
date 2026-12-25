@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 
 namespace {
 
@@ -1285,6 +1286,428 @@ TEST_F(ViewHistory, AnIdCostsNothingWithoutAnEffectThatWantsIt) {
     EXPECT_EQ(renderer->stats().drawCalls, before.drawCalls);
     EXPECT_EQ(postfx->stats().passes, postBefore.passes);
     EXPECT_LE(postfx->stats().targets, postBefore.targets);
+}
+
+// --- the surface pass ---
+
+class Surface : public Window {
+protected:
+    static constexpr char kEffect[] = "window_test_surface";
+    static constexpr uint32_t kPixels = 128;
+    enum EMode : int { kNormal, kNormalByCompute, kRoughness, kLastFrame, kPicture };
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        std::ignore = postfx->registerEffect({.name = kEffect,
+                                              .shader = "test_postfx_surface",
+                                              .parameters = {{.name = "mode", .type = EPostParamType::kInt, .defaultValue = 0}},
+                                              .prePasses = {{.entry = "compute_surface", .compute = true}},
+                                              .viewMatrices = true,
+                                              .needs = EPostNeed::kSurface});
+        stack = postfx->createStack();
+        ASSERT_TRUE(postfx->setEnabled(stack, kEffect, true)) << postfx->lastError();
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        if (hasWindow) {
+            vars->clear("render_scale", EVarSource::kUser);
+            vars->clear("graphics_gpu_times", EVarSource::kUser);
+            vars->commit();
+        }
+        Window::TearDown();
+    }
+
+    // What the effect writes, not rounded to 8 bits.
+    GpuTextureHandle_t floatTarget(uint32_t width = kPixels, uint32_t height = kPixels) {
+        targets.push_back(graphics->createTexture({.width = width, .height = height, .format = EGpuFormat::kRgba16Float,
+                                                   .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled,
+                                                   .debugName = "surface-test-target"}, {}));
+        EXPECT_TRUE(targets.back().valid()) << graphics->lastError();
+        return targets.back();
+    }
+
+    ViewDesc_t view(GpuTextureHandle_t into) const {
+        ViewDesc_t desc = frontView(into);
+        desc.postStack = stack;
+        return desc;
+    }
+
+    // The game's own material of test_surface.hlsl.
+    MaterialId_t own(const std::string& name, bool withSurface, bool alphaTest = false, float alpha = 1.0f, bool lights = false) {
+        MaterialTemplateId_t id = materials->findTemplate(name);
+        if (!id.valid()) {
+            MaterialTemplateDesc_t desc{.name = name};
+            desc.passes[0].shader = "test_surface";
+            desc.parameters = {{.name = "base_color", .type = EMaterialParamType::kColor, .defaultValue = glm::vec4{1.0f}},
+                               {.name = "roughness", .defaultValue = glm::vec4{0.25f}},
+                               {.name = "reflectance", .defaultValue = glm::vec4{0.6f}}};
+            desc.textures = {{.name = "base_color_map"}};
+            desc.state.cull = EGpuCullMode::kNone;
+            desc.state.queue = alphaTest ? EMaterialQueue::kAlphaTest : EMaterialQueue::kOpaque;
+            if (withSurface) {
+                desc.surface = {.shader = "test_surface", .fragmentEntry = "fragment_surface"};
+            }
+            if (lights) {
+                desc.surface.defines = {{.name = "TEST_LIGHTS_IN_SURFACE"}};
+            }
+            id = materials->createTemplate(desc);
+            EXPECT_TRUE(id.valid()) << materials->lastError();
+        }
+        ownMaterials.push_back(materials->create(id));
+        EXPECT_TRUE(materials->setColor(ownMaterials.back(), "base_color", {1.0f, 1.0f, 1.0f, alpha}));
+        return ownMaterials.back();
+    }
+
+    std::vector<glm::vec4> shot(const ViewDesc_t& from, const std::vector<DrawItem_t>& items, EMode mode) {
+        EXPECT_TRUE(postfx->setInt(stack, kEffect, "mode", mode));
+        EXPECT_TRUE(settle([&] {
+            renderer->setView(from);
+            renderer->submit(items);
+        }));
+        return texels(from.target);
+    }
+
+    static std::vector<glm::vec4> texels(GpuTextureHandle_t from) {
+        const std::vector<std::byte> bytes = graphics->readTexture(from);
+        std::vector<glm::vec4> result(bytes.size() / 8);
+        for (size_t i = 0; i < result.size(); ++i) {
+            uint64_t half = 0;
+            std::memcpy(&half, bytes.data() + i * 8, 8);
+            result[i] = glm::unpackHalf4x16(half);
+        }
+        return result;
+    }
+
+    static constexpr size_t kCentre = kPixels / 2 * kPixels + kPixels / 2;
+
+    static void expectNormal(const glm::vec4& texel, const glm::vec3& normal, float tolerance = 0.003f) {
+        const glm::vec3 wanted = glm::normalize(normal);
+        EXPECT_EQ(texel.w, 1.0f) << "nothing drawn";
+        EXPECT_NEAR(texel.x, wanted.x, tolerance);
+        EXPECT_NEAR(texel.y, wanted.y, tolerance);
+        EXPECT_NEAR(texel.z, wanted.z, tolerance);
+    }
+
+    // The face of a box or quad that looks along +Z before `turn`, as test_surface.hlsl leans it.
+    static glm::vec3 leaning(const glm::mat4& turn) {
+        glm::vec3 n = glm::mat3{turn} * glm::vec3{0.0f, 0.0f, 1.0f};
+        n.x -= n.z * 0.5f;
+        return n;
+    }
+
+    static glm::mat4 turned() {
+        return glm::rotate(glm::rotate(glm::mat4{1.0f}, 0.4f, {0.0f, 1.0f, 0.0f}), -0.3f, {1.0f, 0.0f, 0.0f});
+    }
+
+    PostStackId_t stack;
+};
+
+TEST_F(Surface, ALitBoxHasItsNormalRoughnessAndReflectance) {
+    const ViewDesc_t from = view(floatTarget());
+    const MaterialId_t plastic = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    materials->setFloat(plastic, "roughness", 0.3f);
+    materials->setFloat(plastic, "specular", 0.05f);
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = plastic, .transform = turned()}};
+    const glm::vec3 normal = glm::mat3{turned()} * glm::vec3{0.0f, 0.0f, 1.0f};
+    for (const EMode mode : {kNormal, kNormalByCompute}) {
+        SCOPED_TRACE(mode);
+        const std::vector<glm::vec4> image = shot(from, items, mode);
+        expectNormal(image[kCentre], normal);
+        EXPECT_EQ(image[0].w, 0.0f) << "the sky is no surface";
+    }
+    const glm::vec4 dull = shot(from, items, kRoughness)[kCentre];
+    EXPECT_NEAR(dull.x, 0.3f, 0.001f);
+    EXPECT_NEAR(dull.y, 0.05f, 0.001f);
+    // Metal mirrors with its own colour.
+    materials->setFloat(plastic, "metallic", 1.0f);
+    EXPECT_NEAR(shot(from, items, kRoughness)[kCentre].y, 1.0f, 0.001f);
+    materials->setColor(plastic, "base_color", {0.0f, 0.0f, 0.0f, 1.0f});
+    EXPECT_GT(shot(from, items, kRoughness)[kCentre].y, 0.0f) << "0 would mean unknown";
+}
+
+TEST_F(Surface, ALitNormalMapAndMapsArriveAndUnlitMirrorsNothing) {
+    const ViewDesc_t from = view(floatTarget());
+    const MaterialId_t lit = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const auto pixel = [&](const std::array<uint8_t, 4>& rgba) {
+        targets.push_back(graphics->createTexture({.width = 1, .height = 1, .format = EGpuFormat::kRgba8Unorm}, std::as_bytes(std::span{rgba})));
+        return targets.back();
+    };
+    materials->setTexture(lit, "normal_map", pixel({218, 128, 218, 255}));  // 45 degrees along u
+    materials->setTexture(lit, "metallic_roughness_map", pixel({0, 128, 0, 255}));
+    materials->setFloat(lit, "roughness", 1.0f);
+    const MeshHandle_t mesh = box();
+    const glm::vec4 texel = shot(from, {{.mesh = mesh, .material = lit}}, kNormal)[kCentre];
+    EXPECT_EQ(texel.w, 1.0f);
+    EXPECT_NEAR(std::abs(texel.x), std::sqrt(0.5f), 0.01f);
+    EXPECT_NEAR(texel.z, std::sqrt(0.5f), 0.01f);
+    EXPECT_NEAR(shot(from, {{.mesh = mesh, .material = lit}}, kRoughness)[kCentre].x, 128.0f / 255.0f, 0.001f);
+
+    const glm::vec4 plain = shot(from, {{.mesh = mesh, .material = material("unlit", {1.0f, 1.0f, 1.0f, 1.0f})}}, kRoughness)[kCentre];
+    EXPECT_EQ(plain.x, 1.0f);
+    EXPECT_NEAR(plain.y, 0.001f, 0.0001f);
+}
+
+// The pairing that no other test has: the vertex shader of a game with a fragment shader of the engine.
+TEST_F(Surface, AMaterialWithoutASurfaceShaderGivesTheNormalOfItsFaces) {
+    const MaterialId_t plain = own("window_test_no_surface", false);
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = plain, .transform = turned()}};
+    const ViewDesc_t from = view(floatTarget());
+    const std::vector<glm::vec4> image = shot(from, items, kNormal);
+    expectNormal(image[kCentre], leaning(turned()));
+    EXPECT_EQ(image[0].w, 0.0f);
+    EXPECT_EQ(materials->lastError(plain), "");
+    const glm::vec4 rough = shot(from, items, kRoughness)[kCentre];
+    EXPECT_EQ(rough.x, 1.0f);
+    EXPECT_EQ(rough.y, 0.0f) << "unknown";
+
+    // Seen from behind the normal turns around: it always looks to the camera.
+    ViewDesc_t behind = from;
+    behind.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, -5.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    expectNormal(shot(behind, items, kNormal)[kCentre], -leaning(turned()));
+    // Far away, where the depth buffer has hardly any steps left, and without perspective.
+    ViewDesc_t far = from;
+    far.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, 400.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    far.projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 0.1f, 1000.0f);
+    const DrawItem_t large{.mesh = items[0].mesh, .material = plain, .transform = turned() * glm::scale(glm::mat4{1.0f}, glm::vec3{60.0f})};
+    expectNormal(shot(far, {large}, kNormal)[kCentre], leaning(turned()), 0.01f);
+    ViewDesc_t flat = from;
+    flat.projection = glm::orthoRH_ZO(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 100.0f);
+    expectNormal(shot(flat, items, kNormal)[kCentre], leaning(turned()));
+}
+
+TEST_F(Surface, AMaterialsOwnSurfaceShaderDrawsInstancedSkinnedAndDynamicMeshes) {
+    const ViewDesc_t from = view(floatTarget());
+    const glm::mat4 half = glm::scale(glm::mat4{1.0f}, glm::vec3{0.8f});
+    const auto at = [&](float x) { return glm::translate(glm::mat4{1.0f}, {x, 0.0f, -x * 0.5f}) * turned() * half; };  // undoes the lean
+    const auto shown = [](const std::vector<glm::vec4>& image, float x) {
+        const float pixelsPerMetre = static_cast<float>(kPixels) / 2.0f / (5.0f * std::tan(glm::radians(30.0f)));
+        return image[kPixels / 2 * kPixels + static_cast<size_t>(static_cast<float>(kPixels) / 2.0f + x * pixelsPerMetre)];
+    };
+    const MeshData_t data = makeBoxMesh("dynamic");
+    const MeshHandle_t dynamic = renderer->createMesh({.debugName = "dynamic", .maxVertices = 64, .maxIndices = 64});
+    meshes.push_back(dynamic);
+    ASSERT_TRUE(renderer->updateMesh(dynamic, std::as_bytes(std::span{data.vertices}), std::as_bytes(std::span{data.indices})));
+    const std::array bones{turned()};
+
+    for (const bool withSurface : {true, false}) {
+        SCOPED_TRACE(withSurface);
+        const MaterialId_t mine = own(withSurface ? "window_test_own_surface" : "window_test_no_surface", withSurface);
+        const MeshHandle_t mesh = box();
+        const std::vector<glm::vec4> row = shot(from, {{.mesh = mesh, .material = mine, .transform = at(-1.5f)},
+                                                       {.mesh = mesh, .material = mine, .transform = at(0.0f)},
+                                                       {.mesh = mesh, .material = mine, .transform = at(1.5f)}}, kNormal);
+        EXPECT_EQ(renderer->stats().surfaceDrawCalls, 1u) << "one instanced draw";
+        for (const float x : {-1.5f, 0.0f, 1.5f}) {
+            SCOPED_TRACE(x);
+            expectNormal(shown(row, x), leaning(turned()));
+        }
+        // The bone turns the box, not the transform.
+        expectNormal(shot(from, {{.mesh = skinnedBox(), .material = mine, .bones = bones}}, kNormal)[kCentre], leaning(turned()));
+        expectNormal(shot(from, {{.mesh = dynamic, .material = mine, .transform = turned()}}, kNormal)[kCentre], leaning(turned()));
+    }
+    const glm::vec4 rough = shot(from, {{.mesh = box(), .material = own("window_test_own_surface", true)}}, kRoughness)[kCentre];
+    EXPECT_NEAR(rough.x, 0.25f, 0.001f);
+    EXPECT_NEAR(rough.y, 0.6f, 0.001f);
+}
+
+// The weapon in the hand: wider than the world's field of view and squeezed in front of it.
+TEST_F(Surface, AFieldOfViewOfItsOwnIsRightWithASurfaceShaderAndCloseWithoutOne) {
+    const ViewDesc_t from = view(floatTarget());
+    glm::mat4 held = turned();
+    held[0][3] = 1.3f;
+    const MeshHandle_t mesh = box();
+    expectNormal(shot(from, {{.mesh = mesh, .material = own("window_test_own_surface", true), .transform = held}}, kNormal)[kCentre],
+                 leaning(turned()));
+    const glm::vec4 fallback = shot(from, {{.mesh = mesh, .material = own("window_test_no_surface", false), .transform = held}}, kNormal)[kCentre];
+    // The engine does not know the other projection: the normal is that of the box as it looks, widened on the screen.
+    const float off = glm::degrees(std::acos(glm::dot(glm::normalize(leaning(turned())), glm::normalize(glm::vec3{fallback}))));
+    RecordProperty("degreesOff", std::to_string(off));
+    EXPECT_EQ(fallback.w, 1.0f);
+    EXPECT_GT(off, 0.5f);
+    EXPECT_LT(off, 15.0f);
+}
+
+TEST_F(Surface, HolesAreCutAndAlphaTestedMaterialsWithoutAShaderAreMissing) {
+    const ViewDesc_t from = view(floatTarget());
+    const MeshHandle_t mesh = box();
+    const auto drawn = [&](MaterialId_t with) { return shot(from, {{.mesh = mesh, .material = with}}, kNormal)[kCentre].w == 1.0f; };
+    EXPECT_TRUE(drawn(own("window_test_cutout_surface", true, true, 1.0f)));
+    EXPECT_FALSE(drawn(own("window_test_cutout_surface", true, true, 0.2f)));
+    EXPECT_FALSE(drawn(own("window_test_cutout_plain", false, true, 1.0f)));
+
+    MaterialTemplateDesc_t cutout = materials->templateInfo(materials->findTemplate("lit")).desc;  // as games make theirs
+    cutout.name = "window_test_cutout_lit";
+    cutout.state.queue = EMaterialQueue::kAlphaTest;
+    if (!materials->findTemplate(cutout.name).valid()) {
+        ASSERT_TRUE(materials->createTemplate(cutout).valid());
+    }
+    EXPECT_TRUE(drawn(material(cutout.name, {1.0f, 1.0f, 1.0f, 1.0f})));
+    EXPECT_FALSE(drawn(material(cutout.name, {1.0f, 1.0f, 1.0f, 0.2f})));
+}
+
+TEST_F(Surface, OnlyWhatTheDepthImageHoldsIsDrawn) {
+    const ViewDesc_t from = view(floatTarget());
+    const DrawItem_t solid{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .transform = turned()};
+    const DrawItem_t glass{.mesh = quad(), .material = material("window_test_blend", {0.0f, 0.4f, 1.0f, 0.5f}),
+                           .transform = glm::translate(glm::mat4{1.0f}, {0.0f, 0.0f, 2.0f})};
+    MaterialTemplateDesc_t mark = materials->templateInfo(materials->findTemplate("unlit")).desc;  // opaque queue, no depth
+    mark.name = "window_test_mark";
+    mark.state.depthWrite = false;
+    if (!materials->findTemplate(mark.name).valid()) {
+        ASSERT_TRUE(materials->createTemplate(mark).valid());
+    }
+    const DrawItem_t unsorted{.mesh = glass.mesh, .material = material(mark.name, {1.0f, 0.0f, 0.0f, 1.0f}), .transform = glass.transform};
+    ownMaterials.push_back(materials->create(materials->findTemplate("sky")));
+    const DrawItem_t sky{.material = ownMaterials.back(), .fullscreen = true};
+    const std::vector<glm::vec4> image = shot(from, {sky, solid, glass, unsorted}, kNormal);
+    expectNormal(image[kCentre], glm::mat3{turned()} * glm::vec3{0.0f, 0.0f, 1.0f});
+    EXPECT_EQ(image[0].w, 0.0f);
+    EXPECT_EQ(renderer->stats().surfaceDrawCalls, 1u);
+}
+
+TEST_F(Surface, ASurfaceShaderThatReadsLightsFailsWithWhatToWrite) {
+    const ViewDesc_t from = view(floatTarget());
+    const MaterialId_t wrong = own("window_test_lit_surface", true, false, 1.0f, true);
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = wrong, .transform = turned()}};
+    // The engine's stand-in keeps the shape in the pass; it does not lean.
+    expectNormal(shot(from, items, kNormal)[kCentre], glm::mat3{turned()} * glm::vec3{0.0f, 0.0f, 1.0f});
+    EXPECT_NE(materials->lastError(wrong).find("ZIGZAG_PASS_COLOR"), std::string::npos) << materials->lastError(wrong);
+    EXPECT_NE(materials->lastError(wrong).find("fragment_surface"), std::string::npos);
+}
+
+TEST_F(Surface, ViewsOfDifferentSizesAndScalesEachHaveTheirOwn) {
+    vars->set("render_scale", 0.5f);
+    vars->commit();
+    const GpuTextureHandle_t shared = floatTarget(192, 96);
+    ViewDesc_t left = view(shared);
+    left.width = 96;
+    ViewDesc_t right = view(shared);
+    right.x = 100;
+    right.y = 10;
+    right.width = right.height = 64;
+    right.view = glm::lookAtRH(glm::vec3{5.0f, 0.0f, 0.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    ViewDesc_t plain = frontView(floatTarget());  // no effect: no pass for it
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f})}};
+    ASSERT_TRUE(settle([&] {
+        for (const ViewDesc_t& each : {left, right, plain}) {
+            renderer->setView(each);
+        }
+        renderer->submit(items);
+    }));
+    const std::vector<glm::vec4> image = texels(shared);
+    expectNormal(image[48 * 192 + 48], {0.0f, 0.0f, 1.0f});
+    expectNormal(image[(10 + 32) * 192 + 100 + 32], {1.0f, 0.0f, 0.0f});
+    EXPECT_EQ(renderer->stats().passes, 3u + 2u);
+    EXPECT_EQ(renderer->stats().surfaceDrawCalls, 2u);
+}
+
+TEST_F(Surface, WithoutAnEffectThatWantsItNothingIsDrawnOrMade) {
+    const GpuTextureHandle_t into = floatTarget();
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = material("lit", {1.0f, 0.5f, 0.2f, 1.0f}), .transform = turned()},
+                                        {.mesh = plane(3.0f), .material = own("window_test_own_surface", true)}};
+    const std::vector<glm::vec4> with = shot(view(into), items, kPicture);
+    const RenderStats_t on = renderer->stats();
+    EXPECT_EQ(on.surfaceDrawCalls, 2u);
+
+    ASSERT_TRUE(postfx->setEnabled(stack, kEffect, false));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view(into));
+        renderer->submit(items);
+    }));
+    const RenderStats_t off = renderer->stats();
+    EXPECT_EQ(off.surfaceDrawCalls, 0u);
+    EXPECT_EQ(on.passes, off.passes + 1);
+    EXPECT_EQ(on.drawCalls, off.drawCalls + 2);
+    EXPECT_EQ(on.batches, off.batches);
+    EXPECT_EQ(on.instances, off.instances);
+    EXPECT_TRUE(texels(into) == with) << "the pass must not change the picture";
+}
+
+TEST_F(Surface, TheMatricesOfTheLastFrameAndTheJitterReachTheShader) {
+    std::ignore = postfx->registerEffect({.name = "window_test_surface_jitter", .shader = "test_postfx_invert",
+                                          .parameters = {{.name = "amount", .defaultValue = 0.0f}}, .needs = EPostNeed::kJitter});
+    ASSERT_TRUE(postfx->setEnabled(stack, "window_test_surface_jitter", true));
+    ASSERT_TRUE(postfx->setOrder(stack, std::array<std::string, 2>{"window_test_surface_jitter", kEffect}));
+    ASSERT_TRUE(postfx->setInt(stack, kEffect, "mode", kLastFrame));
+    ViewDesc_t from = view(floatTarget());
+    from.historyId = 91;
+    ASSERT_TRUE(settle([&] { renderer->setView(from); }));
+    float before = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        SCOPED_TRACE(i);
+        const float distance = 5.0f + static_cast<float>(i);
+        const float angle = glm::radians(60.0f - static_cast<float>(i) * 5.0f);
+        from.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, distance}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+        from.projection = glm::perspectiveRH_ZO(angle, 1.0f, 0.1f, 100.0f);
+        pump();
+        renderer->beginFrame({.timeSeconds = 5000.0f + static_cast<float>(i), .deltaSeconds = 1.0f});
+        renderer->setView(from);
+        renderer->endFrame();
+        const glm::vec4 seen = texels(from.target)[kCentre];
+        EXPECT_LT(std::abs(seen.z), 0.5f);
+        if (i > 0) {
+            EXPECT_NEAR(seen.x, -(distance - 1.0f), 0.01f);
+            EXPECT_NEAR(seen.y, 1.0f / std::tan((angle + glm::radians(5.0f)) / 2.0f), 0.002f);
+            EXPECT_EQ(seen.w, before);
+            EXPECT_NE(seen.z, before);
+        }
+        before = seen.z;
+    }
+}
+
+// What the pass costs a scene of many draws. Only recorded (--gtest_output=json): the numbers are of this machine.
+TEST_F(Surface, TheCostOfManyDrawsIsRecorded) {
+    ViewDesc_t from = view(floatTarget(1920, 1080));
+    from.projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 200.0f);
+    from.view = glm::lookAtRH(glm::vec3{0.0f, 12.0f, 30.0f}, glm::vec3{0.0f, 0.0f, 0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    ASSERT_TRUE(postfx->setInt(stack, kEffect, "mode", kPicture));
+    const std::vector<MeshHandle_t> shapes{box(), box()};
+    for (const std::string_view kind : {"lit", "ownSurface", "fallback"}) {
+        std::vector<DrawItem_t> items;
+        std::vector<MaterialId_t> looks;
+        for (int i = 0; i < 50; ++i) {
+            looks.push_back(kind == "lit" ? material("lit", {1.0f, 0.02f * static_cast<float>(i), 0.5f, 1.0f})
+                                          : own(kind == "fallback" ? "window_test_no_surface" : "window_test_own_surface", kind != "fallback"));
+        }
+        for (int i = 0; i < 2000; ++i) {  // a carpet of boxes; no two neighbours share mesh and material
+            const glm::vec3 place{static_cast<float>(i % 50) - 25.0f, 0.0f, static_cast<float>(i / 50) - 20.0f};
+            items.push_back({.mesh = shapes[static_cast<size_t>(i % 2)], .material = looks[static_cast<size_t>(i % 50)],
+                             .transform = glm::translate(glm::mat4{1.0f}, place) * turned()});
+        }
+        vars->set("render_instancing", false);
+        vars->commit();
+        const auto scene = [&] {
+            renderer->setView(from);
+            renderer->submit(items);
+        };
+        EXPECT_TRUE(settle(scene));
+        vars->set("graphics_gpu_times", true);
+        vars->commit();
+        std::array<std::vector<float>, 2> times;
+        for (int i = 0; i < 30; ++i) {
+            frame(scene);
+            for (const GpuPassTime_t& time : graphics->gpuTimes()) {
+                if (time.name == "render-surface" || time.name == "render-color") {
+                    times[time.name == "render-color" ? 1 : 0].push_back(time.upperBoundMs);
+                }
+            }
+        }
+        vars->clear("graphics_gpu_times", EVarSource::kUser);
+        vars->clear("render_instancing", EVarSource::kUser);
+        vars->commit();
+        EXPECT_EQ(renderer->stats().surfaceDrawCalls, 2000u);
+        for (size_t i = 0; i < times.size(); ++i) {
+            ASSERT_FALSE(times[i].empty());
+            std::ranges::sort(times[i]);
+            RecordProperty(std::string{kind} + (i == 0 ? "SurfaceMs" : "ColorMs"), std::to_string(times[i][times[i].size() / 2]));
+        }
+    }
 }
 
 // --- the sun's shadows in a post effect ---

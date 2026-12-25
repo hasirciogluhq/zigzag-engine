@@ -79,7 +79,7 @@ class IVars;
 //   sky: no vertex input (bufferCount 0); a full-screen triangle from the vertex index: draw(3, 1, 0).
 //
 // Defines a material shader is compiled with (besides ZIGZAG_VERTEX / ZIGZAG_FRAGMENT from the compiler):
-//   ZIGZAG_PASS_COLOR / ZIGZAG_PASS_DEPTH / ZIGZAG_PASS_SHADOW   the pass kind
+//   ZIGZAG_PASS_COLOR / ZIGZAG_PASS_DEPTH / ZIGZAG_PASS_SHADOW / ZIGZAG_PASS_SURFACE   the pass kind
 //   ZIGZAG_SKINNED, ZIGZAG_INSTANCED                             the variant flags
 //   ZIGZAG_ALPHA_TEST                                            the template's queue is kAlphaTest
 //   ZIGZAG_SCENE_DEPTH                                           state.sceneDepth, fragment stage of the colour pass
@@ -172,8 +172,10 @@ enum class EMaterialTextureDefault : uint8_t {
 // renderer, the others by sort key.
 enum class EMaterialQueue : uint8_t { kBackground, kOpaque, kAlphaTest, kTransparent, kOverlay };
 
-enum class EMaterialPass : uint8_t { kColor, kDepth, kShadow };
-inline constexpr std::size_t kMaterialPassCount = 3;
+// kSurface: normal, roughness and reflectance of the opaque and alpha-tested materials, for post effects
+// (MaterialTemplateDesc_t::surface).
+enum class EMaterialPass : uint8_t { kColor, kDepth, kShadow, kSurface };
+inline constexpr std::size_t kMaterialPassCount = 3;  // entries of MaterialTemplateDesc_t::passes: all but kSurface
 
 // Shader features a draw needs; each combination is a shader variant (defines) with its own pipelines.
 enum class EMaterialVariant : uint8_t {
@@ -230,6 +232,12 @@ struct MaterialTemplateDesc_t {
     std::vector<MaterialParamDesc_t> parameters;  // at most kMaterialMaxParameters
     std::vector<MaterialTextureDesc_t> textures;  // at most kMaterialMaxTextures
     MaterialRenderState_t state;
+    // The shader of the kSurface pass: its fragment entry returns surfaceOutput() of material_common.hlsli and may read the
+    // parameters and textures above, but no lights. Only a material that is opaque or alpha tested, writes depth and does
+    // not blend draws in that pass. "": the engine draws the colour pass's vertex shader with the normal of each triangle,
+    // roughness 1 and unknown reflectance; an alpha-tested material is then missing there (its holes are not known). The
+    // log says so once per template.
+    MaterialShaderDesc_t surface;
 };
 
 enum class EMaterialTemplateState : uint8_t {

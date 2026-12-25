@@ -42,7 +42,7 @@ void CRenderSystem::recordShadows(View_t& view) {
                                   .bones = m_bones,
                                   .instanceBuffer = m_instanceBuffer.buffer(),
                                   .stats = &m_stats,
-                                  .shadow = true};
+                                  .draws = &m_stats.shadowDrawCalls};
     for (size_t s = 0; s < lighting.shadowViews.size(); ++s) {
         const ShadowView_t& shadow = lighting.shadowViews[s];
         if (shadow.rect.width == 0 || shadow.rect.height == 0) {
@@ -66,6 +66,39 @@ void CRenderSystem::recordShadows(View_t& view) {
     graphics.endRenderPass();
 }
 
+// Normal, roughness and reflectance of what the colour pass will show without its transparent draws. Before the colour pass,
+// which clears the depth again, so the view needs no second depth image.
+GpuTextureHandle_t CRenderSystem::recordSurface(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth) {
+    if (!view.wantsSurface) {
+        return {};
+    }
+    ZIGZAG_PROFILE_SCOPE("render surface pass");
+    IGraphics& graphics = *m_graphics;
+    const GpuTextureHandle_t surface = m_targets.acquire(graphics, ETargetUse::kSurface, view.hdrWidth, view.hdrHeight, kSurfaceFormat);
+    if (!surface.valid()) {
+        fail(std::string{"could not create the view's surface image: "} + graphics.lastError());
+        return {};
+    }
+    constexpr glm::vec4 kNothing{0.0f, 0.0f, 1.0f, -1.0f};  // as in postfx_surface.hlsli: no surface drawn here
+    GpuRenderPassDesc_t pass{.colorCount = 1,
+                             .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kDontCare},
+                             .debugName = "render-surface"};
+    pass.colors[0] = {.texture = surface, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore, .clearColor = kNothing};
+    graphics.beginRenderPass(pass);
+    ++m_stats.passes;
+    graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
+    graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
+    recordBatches({.graphics = m_graphics,
+                   .items = m_items,
+                   .bones = m_bones,
+                   .instanceBuffer = m_instanceBuffer.buffer(),
+                   .stats = &m_stats,
+                   .draws = &m_stats.surfaceDrawCalls},
+                  view.surface);
+    graphics.endRenderPass();
+    return surface;
+}
+
 void CRenderSystem::recordView(View_t& view, size_t index) {
     ZIGZAG_PROFILE_SCOPE("render view");
     IGraphics& graphics = *m_graphics;
@@ -84,15 +117,16 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
         fail(std::string{"could not create the view's targets: "} + graphics.lastError());
         return;
     }
+    const MaterialViewBlock_t block = viewBlock(view.projection * view.desc.view, view.eye, m_frame.timeSeconds,
+                                                m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
+    const GpuTextureHandle_t surface = recordSurface(view, block, depth);
+
     GpuRenderPassDesc_t pass{.colorCount = 1,
                              .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
                              .debugName = "render-color"};
     pass.colors[0] = {.texture = hdr, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore, .clearColor = view.desc.clearColor};
     graphics.beginRenderPass(pass);
     ++m_stats.passes;
-
-    const MaterialViewBlock_t block = viewBlock(view.projection * view.desc.view, view.eye, m_frame.timeSeconds,
-                                                m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
     graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
     graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
 
@@ -130,7 +164,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     recordBatches(context, std::span{overlay, view.color.end()});
     graphics.endRenderPass();
 
-    resolveOutput(view, hdr, depth);
+    resolveOutput(view, hdr, depth, surface);
     if (view.desc.historyId != 0) {
         m_histories.store(view.now);
     }
@@ -138,7 +172,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
 
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
 // its target); without postfx the HDR image is blitted there as it is.
-void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth) {
+void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface) {
     ZIGZAG_PROFILE_SCOPE("render post effects");
     IGraphics& graphics = *m_graphics;
     if (m_postfx == nullptr) {
@@ -154,6 +188,7 @@ void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextu
                           .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
                           .view = view.desc.view,
                           .projection = view.projection,
+                          .surface = surface,
                           .previousView = view.last.view,
                           .previousProjection = view.last.projection,
                           .jitter = view.now.jitter,
@@ -207,6 +242,10 @@ void CRenderSystem::endFrame() {
         cullViews();
         selectViewItems();
         prepareMaterials(EPassKind::kColor);
+        if (std::ranges::any_of(m_views, &View_t::wantsSurface)) {
+            ensureSurfacePasses();
+            prepareMaterials(EPassKind::kSurface);
+        }
         const auto withShadows = std::ranges::find_if(m_views, [](const View_t& view) { return !view.lighting.shadowViews.empty(); });
         if (withShadows != m_views.end()) {
             const ShadowView_t& first = withShadows->lighting.shadowViews.front();

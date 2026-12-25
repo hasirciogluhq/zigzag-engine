@@ -129,7 +129,26 @@ std::expected<MaterialShaderDesc_t, std::string> readShader(const json& value) {
     return shader;
 }
 
+// The surface shader. A file with a colour shader of its own does not inherit the one of its base, which may place the
+// vertices somewhere else: the engine's fallback follows the file's own vertex shader.
+std::optional<std::string> readSurface(const json& passes, const MaterialShaderDesc_t& baseColor, MaterialTemplateDesc_t& desc) {
+    if (passes.contains("surface") && !passes["surface"].is_null()) {
+        std::expected<MaterialShaderDesc_t, std::string> shader = readShader(passes["surface"]);
+        if (!shader) {
+            return "surface: " + shader.error();
+        }
+        desc.surface = std::move(*shader);
+        return std::nullopt;
+    }
+    const MaterialShaderDesc_t& color = desc.passes[static_cast<std::size_t>(EMaterialPass::kColor)];
+    if (passes.contains("surface") || color.shader != baseColor.shader || color.vertexEntry != baseColor.vertexEntry) {
+        desc.surface = {};
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> readPasses(const json& file, MaterialTemplateDesc_t& desc) {
+    const MaterialShaderDesc_t base = desc.passes[static_cast<std::size_t>(EMaterialPass::kColor)];
     if (!file.contains("passes")) {
         return std::nullopt;
     }
@@ -152,7 +171,7 @@ std::optional<std::string> readPasses(const json& file, MaterialTemplateDesc_t& 
         }
         desc.passes[pass] = std::move(*shader);
     }
-    return std::nullopt;
+    return readSurface(file["passes"], base, desc);
 }
 
 template <typename Item>

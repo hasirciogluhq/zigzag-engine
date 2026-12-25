@@ -89,10 +89,11 @@ struct PostParamDesc_t {
 enum class EPostPlace : uint8_t { kBefore, kAfter };
 
 // What the renderer must prepare for an effect; IPostFx::needs() gives the union of the effects that would run, so nothing
-// is prepared for effects that are off. IRenderer prepares kJitter so far, for views with a ViewDesc_t::historyId.
+// is prepared for effects that are off. IRenderer prepares kSurface, and kJitter for views with a ViewDesc_t::historyId.
 enum class EPostNeed : uint8_t {
     kNone = 0,
-    kSurface = 1 << 0,  // normal, roughness, reflectance per pixel
+    // Normal, roughness and reflectance per pixel of the opaque scene, in every pass of the effect: "postfx_surface.hlsli".
+    kSurface = 1 << 0,
     kMotion = 1 << 1,   // where each pixel was one frame ago
     kJitter = 1 << 2,   // the picture moves by less than a pixel each frame
 };
@@ -125,8 +126,8 @@ struct PostPassContext_t {
     const IPostFx* postfx = nullptr;  // value(stack, ...) gives the parameters of this render(), volumes blended in
     PostStackId_t stack;
     const PostRenderDesc_t* frame = nullptr;  // the render() argument: time, matrices, camera
-    // The images the pass reads: its pre-pass images (t7 on), PostEffectDesc_t::reads, then the kept images. 0 x 0: a pass
-    // that was skipped.
+    // The images the pass reads: its pre-pass images (t7 on), the surface (with kSurface), PostEffectDesc_t::reads, then the
+    // kept images. 0 x 0: a pass that was skipped.
     std::span<const glm::uvec2> imageSizes;
     bool historyValid = false;  // the kept images hold the last frame (postHistoryValid() in the shader)
     // The name the running effect was registered with, for value(): one setup function serves the same effect registered
@@ -200,7 +201,7 @@ struct PostEffectDesc_t {
     bool sunShadow = false;
     // Run in this order, only in a frame where the effect runs. Their images are at t7 on ("postfx_passes.hlsli").
     std::vector<PostPassDesc_t> prePasses;
-    // The shaders also include "postfx_view.hlsli": the matrices of the view being drawn (b3).
+    // The shaders also include "postfx_view.hlsli": the matrices of the view being drawn and of its last frame, the jitter (b3).
     bool viewMatrices = false;
     // The pre-passes whose images the effect's own pass reads, from t7 on in this order. Empty: all of them.
     std::vector<uint32_t> images;
@@ -258,10 +259,10 @@ struct PostRenderDesc_t {
     SunShadow_t sun;
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
-    // For effects with PostEffectDesc_t::needs, and for setup functions. IRenderer fills all but the two images, which
-    // nobody makes yet. No shader binding has them: a setup function hands on what a pass needs.
-    GpuTextureHandle_t surface;
-    GpuTextureHandle_t motion;
+    // For effects with PostEffectDesc_t::needs, viewMatrices ("postfx_view.hlsli") and for setup functions. IRenderer fills all
+    // but `motion`.
+    GpuTextureHandle_t surface;  // of the size of `input`, as "postfx_surface.hlsli" reads it. Invalid: nothing was drawn
+    GpuTextureHandle_t motion;   // nobody makes it yet, and no shader binding has it
     // What the last frame of this view was drawn with; those of this frame while historyValid is false. Both projections
     // contain the jitter of their frame.
     glm::mat4 previousView{1.0f};

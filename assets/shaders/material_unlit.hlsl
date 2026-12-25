@@ -34,6 +34,14 @@ float4 fragment_main(MeshOut_t input) : SV_Target0 {
     return float4(applyFog(color.rgb + emissive, input.worldPosition), color.a);
 }
 
+// Surface pass: light does not change it, so it mirrors nothing.
+float4 fragment_surface(MeshOut_t input) : SV_Target0 {
+#ifdef ZIGZAG_ALPHA_TEST
+    surfaceColor(input);
+#endif
+    return surfaceOutput(input.normal, 1.0, 0.0);
+}
+
 void fragment_depth(MeshOut_t input) {
 #ifdef ZIGZAG_ALPHA_TEST
     surfaceColor(input);

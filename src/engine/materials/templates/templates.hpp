@@ -18,7 +18,12 @@ inline constexpr uint32_t kErrorIndex = 1;     // magenta: it failed
 // The reason a description cannot be used; nullopt: it is fine.
 [[nodiscard]] std::optional<std::string> validate(const MaterialTemplateDesc_t& desc);
 
+[[nodiscard]] const MaterialShaderDesc_t& shaderOf(const MaterialTemplateDesc_t& desc, EMaterialPass pass);
+
 // The material does not draw in that pass.
 [[nodiscard]] bool skippedIn(const MaterialTemplateDesc_t& desc, EMaterialPass pass);
+
+// What the depth image holds: drawn in the surface pass, unless it is alpha tested and has no shader for it.
+[[nodiscard]] bool hasSurface(const MaterialTemplateDesc_t& desc);
 
 }  // namespace zigzag::material_templates

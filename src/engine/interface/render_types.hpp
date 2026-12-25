@@ -100,14 +100,15 @@ struct RenderStats_t {
     uint32_t lodDraws = 0;         // items drawn in colour passes with a LOD above 0
     uint32_t fallbacks = 0;        // colour-pass items drawn with a fallback or error material
     uint32_t notDrawn = 0;         // colour-pass items without a pipeline (stale material, skipped, not ready)
-    uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, colour, text, lines)
-    uint32_t triangles = 0;        // of the colour and shadow passes
+    uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, surface, colour, text, lines)
+    uint32_t triangles = 0;        // of the colour, shadow and surface passes
     uint32_t shadowViews = 0;
     uint32_t shadowDrawCalls = 0;
     uint32_t debugLines = 0;
     uint32_t textGlyphs = 0;
     uint32_t passes = 0;           // render passes the renderer began (postfx's not counted)
     uint32_t meshes = 0;
+    uint32_t surfaceDrawCalls = 0;  // in the surface passes, for effects with EPostNeed::kSurface
 };
 
 // ---------------------------------------------------------------------------

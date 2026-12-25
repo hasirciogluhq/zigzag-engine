@@ -467,6 +467,25 @@ TEST_F(Materials, SceneDepthFromAFileIsVeryFarUntilTheRendererBindsIt) {
     EXPECT_FALSE(prepareReady(unlit()).sceneDepth);
 }
 
+TEST_F(Materials, AFileGivesItsOwnSurfaceShaderAndInheritsOnlyTheOneThatFits) {
+    const std::filesystem::path folder = mountScratch() / "materials";
+    const auto surfaceOf = [&](const char* name, const std::string& passes) {
+        writeFile(folder / (std::string{name} + ".json"), R"({"name": "test_)" + std::string{name} + R"(", "base": "lit", "passes": {)" + passes + "}}");
+        const MaterialTemplateId_t id = materials->loadTemplate("materials/" + std::string{name} + ".json");
+        EXPECT_TRUE(pumpUntil([&] { return materials->templateInfo(id).state == EMaterialTemplateState::kReady; }))
+            << materials->templateInfo(id).error;
+        return materials->templateInfo(id).desc.surface;
+    };
+    EXPECT_EQ(surfaceOf("surface_inherited", "").shader, "material_lit");
+    // The vertices of another shader may be somewhere else.
+    EXPECT_EQ(surfaceOf("surface_other_color", R"("color": {"shader": "test_surface"})").shader, "");
+    EXPECT_EQ(surfaceOf("surface_cleared", R"("surface": null)").shader, "");
+    const MaterialShaderDesc_t own = surfaceOf("surface_own", R"("color": {"shader": "test_surface"},
+        "surface": {"shader": "test_surface", "fragment": "fragment_surface"})");
+    EXPECT_EQ(own.shader, "test_surface");
+    EXPECT_EQ(own.fragmentEntry, "fragment_surface");
+}
+
 TEST_F(Materials, SceneDepthNeedsATransparentQueueAndAFreeTextureSlot) {
     MaterialTemplateDesc_t desc{.name = "test_scene_depth_rules"};
     desc.passes[0].shader = "test_scene_depth";
