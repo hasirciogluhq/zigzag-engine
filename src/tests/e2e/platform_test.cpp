@@ -145,7 +145,7 @@ protected:
     void SetUp() override {
         platform = platformModule();
         ASSERT_NE(platform, nullptr);
-        if (!platform->createWindow({.title = "zigzag platform test", .width = 400, .height = 300, .resizable = true})) {
+        if (!platform->createWindow({.title = "zigzag platform test", .width = 400, .height = 300, .resizable = true, .hidden = true})) {
             GTEST_SKIP() << "no display: window could not be created";
         }
         std::ignore = platform->pollEvents();  // drop the events of the window opening
@@ -226,6 +226,8 @@ TEST_F(PlatformWindow, StartsWindowedOnAKnownDisplay) {
 }
 
 TEST_F(PlatformWindow, HideAndShow) {
+    platform->setOpacity(0.0f);  // shown to the system, not to the user
+    platform->showWindow();
     EXPECT_TRUE(platform->windowVisible());
     platform->hideWindow();
     EXPECT_FALSE(platform->windowVisible());

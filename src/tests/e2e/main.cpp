@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+
 namespace zigzag::e2e {
 namespace {
 
@@ -48,7 +50,21 @@ CModule& module(const std::string& name) {
 
 }  // namespace zigzag::e2e
 
+// The tests run beside someone's work: no icon in the Dock, no window that takes the keyboard. SDL reads these when it
+// starts, so they are set before any module is loaded.
+static void stayInBackground() {
+#ifdef _WIN32
+    const auto set = [](const char* name, const char* value) { _putenv_s(name, value); };
+#else
+    const auto set = [](const char* name, const char* value) { setenv(name, value, 1); };
+#endif
+    set("SDL_MAC_BACKGROUND_APP", "1");
+    set("SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "0");
+    set("SDL_WINDOW_ACTIVATE_WHEN_RAISED", "0");
+}
+
 int main(int argc, char** argv) {
+    stayInBackground();
     testing::InitGoogleTest(&argc, argv);
     // The test exe is in out/.../tests, the engine modules in out/.../engine.
     const std::filesystem::path outDir = std::filesystem::absolute(argv[0]).parent_path().parent_path();

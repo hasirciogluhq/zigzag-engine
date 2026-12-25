@@ -75,6 +75,8 @@ These load the **real DLLs** from `out/.../engine` and use them only through the
 
 **Pictures are checked by reading pixels back.** GPU tests draw into an off-screen texture and read it (`IGraphics::readTexture`), so they compare real pixels at known places; they need a GPU but no visible window.
 
+**Nothing appears on the screen:** `e2e_tests` runs as a background process (`stayInBackground()` in `main.cpp`): no Dock icon, no focus taken. A test creates its window with `.hidden = true`; one that must show it sets the opacity to 0 first.
+
 **Input without hands:** `platform_test.cpp` posts SDL events (key, mouse, wheel, text, finger, drop, window and app events) into the queue `platform.dll` reads. It is the only test that includes SDL.
 
 **No display, no sound device:** tests that need one call `GTEST_SKIP()`. They show as skipped, never as failed.

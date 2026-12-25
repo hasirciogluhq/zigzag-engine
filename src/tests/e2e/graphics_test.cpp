@@ -78,7 +78,7 @@ protected:
         graphics = e2e::interfaceOf<IGraphics>("graphics", kGraphicsInterface);
         ASSERT_NE(platform, nullptr);
         ASSERT_NE(graphics, nullptr);
-        if (!platform->createWindow({.title = "zigzag graphics e2e", .width = 320, .height = 240})) {
+        if (!platform->createWindow({.title = "zigzag graphics e2e", .width = 320, .height = 240, .hidden = true})) {
             GTEST_SKIP() << "no display: window could not be created";
         }
         hasWindow = true;
@@ -311,12 +311,14 @@ TEST_F(Graphics, PresentsFramesToTheWindow) {
     graphics->shutdown();
     ASSERT_TRUE(graphics->initialize({.window = platform->nativeWindow()})) << graphics->lastError();
     EXPECT_NE(graphics->capabilities().swapchainFormat, EGpuFormat::kUndefined);
+    int presented = 0;
     for (int i = 0; i < 3; ++i) {
         std::ignore = platform->pollEvents();
         const std::optional<GpuFrame_t> frame = graphics->beginFrame();
         if (!frame) {
-            continue;  // window not visible yet
+            continue;  // some systems give a hidden window no image
         }
+        ++presented;
         EXPECT_TRUE(frame->target.valid());
         EXPECT_GT(frame->width, 0u);
         ASSERT_TRUE(graphics->currentFrame().has_value());
@@ -330,6 +332,11 @@ TEST_F(Graphics, PresentsFramesToTheWindow) {
         EXPECT_EQ(graphics->stats().renderPasses, 1u);
     }
     EXPECT_STREQ(graphics->lastError(), "");
+#ifdef __APPLE__
+    EXPECT_EQ(presented, 3);  // Metal draws for a hidden window too: the test must not pass without a frame
+#else
+    RecordProperty("presented", presented);
+#endif
 }
 
 }  // namespace

@@ -72,7 +72,7 @@ protected:
             return;
         }
         graphics->shutdown();
-        if (!platform->createWindow({.title = "zigzag e2e", .width = 320, .height = 240})) {
+        if (!platform->createWindow({.title = "zigzag e2e", .width = 320, .height = 240, .hidden = true})) {
             skipReason = "no display: window could not be created";
             return;
         }
