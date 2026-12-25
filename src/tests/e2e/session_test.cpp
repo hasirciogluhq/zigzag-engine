@@ -98,8 +98,8 @@ protected:
     }
 
     template <typename Done>
-    bool runUntil(Done done) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    bool runUntil(Done done, std::chrono::seconds limit = std::chrono::seconds(3)) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
         while (std::chrono::steady_clock::now() < deadline) {
             frame();
             if (done()) {
@@ -689,7 +689,8 @@ TEST_F(Session, TheClientGivesUpAfterItsAttempts) {
     frame();
     serverDesc.network->shutdown();  // the server machine is gone: nobody listens any more
 
-    ASSERT_TRUE(runUntil([&] { return client->state() == EClientState::kDisconnected; }));
+    // Windows takes two seconds to report a port nobody listens on, and there are three tries.
+    ASSERT_TRUE(runUntil([&] { return client->state() == EClientState::kDisconnected; }, std::chrono::seconds(15)));
     EXPECT_EQ(count(EClientEvent::kConnectionLost), 1);
     EXPECT_EQ(clientEvent(EClientEvent::kDisconnected)->reason, EDisconnectReason::kConnectionLost);
     EXPECT_EQ(clientEvent(EClientEvent::kDisconnected)->text, "could not reconnect");
