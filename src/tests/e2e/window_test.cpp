@@ -67,6 +67,11 @@ protected:
             setupError = "a module or interface is missing";
             return;
         }
+        if (!graphics->initialize({})) {  // off-screen first: a GPU that only fails with a window is an error, not a skip
+            skipReason = std::string{"no GPU device: "} + graphics->lastError();
+            return;
+        }
+        graphics->shutdown();
         if (!platform->createWindow({.title = "zigzag e2e", .width = 320, .height = 240})) {
             skipReason = "no display: window could not be created";
             return;

@@ -219,7 +219,7 @@ TEST_F(DebugUI, AFrameWithNoPanelsDrawsOnlyTheMenuBar) {
     ASSERT_FALSE(draw2d.vertices.empty());
     const float menuBarBottom = ImGui::GetFrameHeight() + 1.0f;  // ImGui points, like the vertices
     for (const Draw2DVertex_t& vertex : draw2d.vertices) {
-        EXPECT_LE(vertex.position.y, menuBarBottom);
+        EXPECT_LE(vertex.position.y, menuBarBottom + 0.01f);  // float rounding differs between compilers
     }
     for (const Draw2DCommand_t& command : draw2d.commands) {
         EXPECT_NE(command.texture, kNoDraw2DTexture);  // the font atlas (it also holds the white pixel)

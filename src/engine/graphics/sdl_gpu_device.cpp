@@ -202,7 +202,8 @@ BackendChoice_t chooseBackend(EGraphicsBackend backend) {
         case EGraphicsBackend::kD3D12: return {.formats = SDL_GPU_SHADERFORMAT_DXIL, .driver = "direct3d12"};
         case EGraphicsBackend::kAuto: break;
     }
-    return {.formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_DXIL, .driver = nullptr};
+    // Without DXIL, which shadercompiler.dll cannot make: SDL would pick D3D12 on Windows, where nothing could be drawn.
+    return {.formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, .driver = nullptr};
 }
 
 // Fills backend, name and shader format from the driver SDL actually created.

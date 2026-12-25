@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
 #include <string>
 #include <vector>
 
@@ -14,8 +15,8 @@ class CFakeProfiler final : public IProfiler {
 public:
     void beginScope(const char* name) override { calls.push_back(std::string{"begin "} + name); }
     void endScope() override { calls.emplace_back("end"); }
-    void setCounter(const char* name, double value) override { calls.push_back(std::string{"set "} + name + " " + std::to_string(value)); }
-    void addCounter(const char* name, double value) override { calls.push_back(std::string{"add "} + name + " " + std::to_string(value)); }
+    void setCounter(const char* name, double value) override { calls.push_back(std::format("set {} {}", name, value)); }
+    void addCounter(const char* name, double value) override { calls.push_back(std::format("add {} {}", name, value)); }
     void markFrame() override { calls.emplace_back("frame"); }
     void setRecording(bool recording) override { m_recording = recording; }
     void setHistory(uint32_t) override {}
@@ -61,7 +62,7 @@ TEST_F(ProfilerMacros, ReachTheBoundProfiler) {
     profiling::bind(&profiler);
     profiler.setRecording(true);
     useEveryMacro();
-    EXPECT_EQ(profiler.calls, (std::vector<std::string>{"frame", "begin outer", "set size 3.000000", "add hits 0.500000", "end"}));
+    EXPECT_EQ(profiler.calls, (std::vector<std::string>{"frame", "begin outer", "set size 3", "add hits 0.5", "end"}));
 }
 
 TEST_F(ProfilerMacros, AScopeStaysBalancedWhenRecordingChangesInsideIt) {

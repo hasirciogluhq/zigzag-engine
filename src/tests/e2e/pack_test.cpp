@@ -70,7 +70,10 @@ protected:
     // Runs the tool. true: exit code 0. Its output lands in `output`.
     bool tool(const std::string& arguments) {
         const fs::path log = root / "tool.txt";
-        const std::string command = quoted(executableDir() / "../tools/zigzag_pack") + " " + arguments + " > " + quoted(log) + " 2>&1";
+        std::string command = quoted(executableDir() / "../tools/zigzag_pack") + " " + arguments + " > " + quoted(log) + " 2>&1";
+#ifdef _WIN32
+        command = "\"" + command + "\"";  // cmd removes the first and the last quote of the line
+#endif
         const int code = std::system(command.c_str());
         output = files::readTextFile(log).value_or("");
         return code == 0;

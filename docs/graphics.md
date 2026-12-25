@@ -29,7 +29,7 @@ graphics->shutdown();
 
 `initialize({})` (no window) gives an **off-screen** device: no swapchain, `beginFrame` returns nothing; draw into render targets and call `submit()` or `readTexture()`. Tests and tools use this. SDL_GPU needs SDL's video subsystem, so `initialize` starts it (and `shutdown` releases it); SDL counts these calls, so it does not matter whether `platform.dll` started it first.
 
-`GraphicsDesc_t::backend`: `kAuto` (SDL picks: Metal on macOS, D3D12 on Windows, Vulkan on Linux), or `kMetal` / `kVulkan` / `kD3D12`. The backend that runs and the shader format it wants are in `capabilities()`.
+`GraphicsDesc_t::backend`: `kAuto` (Metal on macOS, Vulkan on Windows and Linux), or `kMetal` / `kVulkan` / `kD3D12`. The backend that runs and the shader format it wants are in `capabilities()`.
 
 ## What it gives
 
@@ -61,7 +61,7 @@ graphics->shutdown();
 
 ## Shaders
 
-Graphics only takes bytecode in the format the backend wants (`capabilities().shaderFormat`). Where that bytecode comes from is `shaders.dll`'s job: HLSL files compiled to SPIR-V or MSL ([shaders.md](shaders.md)). DXIL is not produced yet, so the D3D12 backend has no shaders; use Vulkan on Windows.
+Graphics only takes bytecode in the format the backend wants (`capabilities().shaderFormat`). Where that bytecode comes from is `shaders.dll`'s job: HLSL files compiled to SPIR-V or MSL ([shaders.md](shaders.md)). DXIL is not produced yet, so `kD3D12` works only for a game that brings its own DXIL.
 
 ## Tests
 

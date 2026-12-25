@@ -51,7 +51,7 @@ inline constexpr uint32_t kGpuMaxUniformBytes = 16384;  // per slot and draw
 // Backend
 // ---------------------------------------------------------------------------
 enum class EGraphicsBackend : uint8_t {
-    kAuto,    // the platform's default (macOS: Metal, Windows: D3D12, Linux: Vulkan)
+    kAuto,    // the platform's default (macOS: Metal, Windows and Linux: Vulkan)
     kMetal,
     kVulkan,
     kD3D12,
