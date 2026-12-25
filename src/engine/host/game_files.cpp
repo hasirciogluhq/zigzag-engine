@@ -76,7 +76,8 @@ GameFiles_t mountGameFiles(CHost& host, const GameFilesDesc_t& desc) {
     const fs::path dir = desc.dir.empty() ? executableDir() : desc.dir;
     std::vector<fs::path> found;
     for (const fs::path& folder : desc.packFolders) {
-        found.append_range(packsIn(dir / folder));  // an absolute folder replaces dir
+        const std::vector<fs::path> packs = packsIn(dir / folder);  // an absolute folder replaces dir
+        found.insert(found.end(), packs.begin(), packs.end());
     }
     if (!found.empty()) {
         host.files()->setCompression(host.get<ICompression>("compression", kCompressionInterface));

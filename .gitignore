@@ -4,6 +4,11 @@ build/
 # Final outputs: out/<arch>-<plat>-<mode>/ (exe, dylib/dll, so, lib)
 out/
 
+# SDK archives (xmake sdk)
+dist/
+# git worktrees
+.worktrees/
+
 # build leftovers
 *.o
 *.obj

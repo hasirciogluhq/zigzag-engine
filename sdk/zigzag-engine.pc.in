@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/../..
+includedir=${prefix}/include
+libdir=${prefix}/lib
+
+Name: zigzag-engine
+Description: Game engine made of independent shared libraries behind versioned interfaces
+URL: https://github.com/hasirciogluhq/zigzag-engine
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lhost -linterface -lcore @SYSLIBS@

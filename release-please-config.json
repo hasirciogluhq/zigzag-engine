@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "zigzag-engine",
+      "include-component-in-tag": false,
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "rc",
+      "changelog-path": "CHANGELOG.md",
+      "changelog-sections": [
+        { "type": "feat", "section": "Features" },
+        { "type": "fix", "section": "Bug fixes" },
+        { "type": "perf", "section": "Performance" },
+        { "type": "build", "section": "Build and packaging" },
+        { "type": "docs", "section": "Documentation" }
+      ],
+      "extra-files": [
+        { "type": "generic", "path": "xmake.lua" },
+        { "type": "generic", "path": "packages/z/zigzag-engine/xmake.lua" }
+      ]
+    }
+  }
+}

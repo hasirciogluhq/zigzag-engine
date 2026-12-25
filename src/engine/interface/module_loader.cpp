@@ -59,9 +59,11 @@ bool CModule::load(const std::filesystem::path& file) {
     BindFilesFn bindFiles = nullptr;
     BindProfilerFn bindProfiler = nullptr;
 #if defined(_WIN32)
-    m_handle = LoadLibraryA(file.string().c_str());
+    // The libraries a module links (core.dll, SDL3.dll) are looked for next to the module, not only next to the program.
+    // Windows does that for an absolute path only.
+    m_handle = LoadLibraryExW(std::filesystem::absolute(file).lexically_normal().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (m_handle == nullptr) {
-        ZIGZAG_LOG_ERROR("module", "failed to load: {}", file.string());
+        ZIGZAG_LOG_ERROR("module", "failed to load: {} (error {})", file.string(), GetLastError());
         return false;
     }
     m_factory = reinterpret_cast<CreateInterfaceFn>(GetProcAddress(static_cast<HMODULE>(m_handle), "CreateInterface"));

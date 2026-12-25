@@ -1,0 +1,131 @@
+# Called by ci.yml and release.yml: runs the tests, makes the SDK archives and uses each archive the way a game would.
+name: build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  XMAKE_COLORTERM: nocolor
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04, flags: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 }
+          - { name: windows, os: windows-2022 }
+          - { name: macos, os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.3
+          package-cache: true
+          package-cache-key: test-${{ matrix.name }}
+      - name: Install Homebrew libraries
+        if: runner.os == 'macOS'
+        run: brew install assimp
+      - name: Configure
+        run: xmake f -y -m release --example=n ${{ matrix.flags }}
+      - name: Build
+        run: xmake build -y
+      - name: Unit tests
+        run: xmake run unit_tests
+      - name: End-to-end tests
+        run: xmake run e2e_tests
+
+  sdk:
+    name: sdk (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04, flags: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 }
+          - { name: windows, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.3
+          package-cache: true
+          package-cache-key: sdk-${{ matrix.name }}
+      - name: Install patchelf
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+      - name: Make the SDK
+        run: xmake sdk -- ${{ matrix.flags }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+      # A copy outside the repository and nothing else: what a user has.
+      - name: Unpack it elsewhere
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          cp -R src/tests/sdk "$RUNNER_TEMP/game"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x dist/*.zip "-o$(cygpath -w "$RUNNER_TEMP/unpacked")" > /dev/null
+          else
+            tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          fi
+          rm -rf dist build out
+          root=$(echo "$RUNNER_TEMP"/unpacked/*)
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -m "$root"); fi
+          echo "ZIGZAG_SDK=$root" >> "$GITHUB_ENV"
+          ls -R "$root/bin" "$root/lib"
+      - name: Use it from CMake
+        env:
+          CXX: ${{ runner.os == 'Linux' && 'g++-14' || '' }}
+        run: |
+          cd "$RUNNER_TEMP/game"
+          for config in Release Debug; do
+            cmake -S . -B "cmake-$config" "-DCMAKE_PREFIX_PATH=$ZIGZAG_SDK" "-DCMAKE_BUILD_TYPE=$config"
+            cmake --build "cmake-$config" --config "$config"
+            ctest --test-dir "cmake-$config" -C "$config" --output-on-failure
+          done
+      - name: Use it from xmake
+        run: |
+          cd "$RUNNER_TEMP/game"
+          for mode in release debug; do
+            xmake f -P . -y -m "$mode" ${{ matrix.flags }}
+            xmake build -P . -y
+            xmake run -P . sdk_test
+          done
+      - name: Use it from pkg-config
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP/game"
+          export PKG_CONFIG_PATH="$ZIGZAG_SDK/lib/pkgconfig"
+          mkdir plain
+          g++-14 -std=c++26 main.cpp -o plain/game $(pkg-config --cflags --libs zigzag-engine) '-Wl,-rpath,$ORIGIN/engine'
+          cp -R "$ZIGZAG_SDK/lib" plain/engine
+          "$ZIGZAG_SDK/bin/zigzag_pack" build plain/engine.pack "$ZIGZAG_SDK/assets"
+          plain/game
+      - name: Use it from MSBuild
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cd "$env:RUNNER_TEMP/game"
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          foreach ($config in 'Release', 'Debug') {
+            & $msbuild sdk_test.vcxproj /p:Configuration=$config /p:Platform=x64
+            if ($LASTEXITCODE) { exit 1 }
+            & "msbuild-$config\sdk_test.exe"
+            if ($LASTEXITCODE) { exit 1 }
+          }

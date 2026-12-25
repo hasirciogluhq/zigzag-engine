@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Visual Studio: Property Manager > Add Existing Property Sheet, or <Import Project="<sdk>\msbuild\zigzag-engine.props" />.
+     Include and library folders, the libraries to link, and after a build: engine\, core.dll and engine.pack next to the
+     program. docs/sdk.md. -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <ZigzagRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</ZigzagRoot>
+    <ZigzagFlavour>$(ZigzagRoot)</ZigzagFlavour>
+    <ZigzagFlavour Condition="'$(UseDebugLibraries)' == 'true' And Exists('$(ZigzagRoot)\debug\bin\core.dll')">$(ZigzagRoot)\debug</ZigzagFlavour>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ZigzagRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(ZigzagFlavour)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>host.lib;interface.lib;core.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="ZigzagDeploy" AfterTargets="Build" Condition="'$(ConfigurationType)' == 'Application'">
+    <ItemGroup>
+      <ZigzagModule Include="$(ZigzagFlavour)\bin\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ZigzagModule)" DestinationFolder="$(OutDir)engine" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ZigzagFlavour)\bin\core.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Exec Command="&quot;$(ZigzagRoot)\bin\zigzag_pack.exe&quot; build &quot;$(OutDir)engine.pack&quot; &quot;$(ZigzagRoot)\assets&quot;" />
+  </Target>
+</Project>

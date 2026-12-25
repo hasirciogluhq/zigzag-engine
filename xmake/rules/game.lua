@@ -5,6 +5,7 @@
 --   set_values("zigzag.assets", "assets")                 -- folders with the game's files; a later one wins
 --   set_values("zigzag.exclude", "*.psd", "source/*")     -- optional: patterns that never ship
 --   set_values("zigzag.files", "LICENSE.txt")             -- optional: copied as they are, outside the pack
+--   set_values("zigzag.modules", "physics", "audio")      -- optional: only these modules and what they need
 --
 -- debug:        engine/ + `assets.mounts` (the asset folders themselves are mounted: hot reload) next to the executable
 -- other modes:  build/dist/<target>-<plat>-<arch>/: executable, engine/, engine.pack, <target>.pack. Ship that folder.
@@ -65,9 +66,37 @@ rule("game")
             os.runv("codesign", {"--force", "--sign", "-", binary})
         end
 
-        -- The engine modules: only again when the package changed.
+        -- The engine modules (all, or those of "zigzag.modules" with what they need) and the libraries they load.
         local modules = table.join(os.files(path.join(installdir, "lib", "*.dylib")), os.files(path.join(installdir, "lib", "*.so")),
-                                   os.files(path.join(installdir, "bin", "*.dll")))
+                                   os.files(path.join(installdir, "lib", "*.so.*")), os.files(path.join(installdir, "bin", "*.dll")))
+        local wanted = table.wrap(target:values("zigzag.modules"))
+        if #wanted > 0 then
+            local rows, keep = {}, {}
+            for _, row in ipairs(io.load(path.join(installdir, "share", "zigzag-engine", "modules.txt"))) do
+                rows[row.name] = row
+            end
+            local function add(name)
+                assert(rows[name], "rule game: the package has no module %s", name)
+                if not keep[name] then
+                    keep[name] = true
+                    for _, need in ipairs(rows[name].needs or {}) do
+                        add(need)
+                    end
+                end
+            end
+            for name, row in pairs(rows) do
+                if row.always or name == "compression" then  -- compression: the packs are read with it
+                    add(name)
+                end
+            end
+            for _, name in ipairs(wanted) do
+                add(name)
+            end
+            table.remove_if(modules, function (_, file)
+                local name = path.filename(file):gsub("%.dll$", ""):gsub("%.dylib$", ""):gsub("%.so.*$", ""):gsub("^lib", "")
+                return rows[name] and not keep[name]
+            end)
+        end
         depend.on_changed(function ()
             os.tryrm(enginedir)
             os.mkdir(enginedir)
@@ -80,6 +109,16 @@ rule("game")
                 end
             end
         end, {dependfile = target:dependfile(enginedir), files = modules, values = {installdir, outdir}, changed = not os.isdir(enginedir)})
+
+        if target:is_plat("windows") then
+            os.cp(path.join(installdir, "bin", "core.dll"), outdir)  -- linked: Windows looks for it next to the executable
+        end
+        -- The game's own modules (rule "module") are loaded by CHost like the engine's.
+        for _, dep in ipairs(target:orderdeps()) do
+            if dep:values("zigzag.module") then
+                os.cp(dep:targetfile(), enginedir)
+            end
+        end
 
         for _, file in ipairs(table.wrap(target:values("zigzag.files"))) do
             os.cp(absolute(file), outdir)
@@ -94,7 +133,7 @@ rule("game")
         -- The executable and the shared libraries of the game itself.
         os.cp(target:targetfile(), outdir)
         for _, dep in ipairs(target:orderdeps()) do
-            if dep:is_shared() then
+            if dep:is_shared() and not dep:values("zigzag.module") then
                 os.cp(dep:targetfile(), outdir)
             end
         end
