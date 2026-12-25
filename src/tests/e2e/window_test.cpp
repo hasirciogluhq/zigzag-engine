@@ -793,6 +793,177 @@ TEST_F(Window, DestroyedOrInvalidHandlesAreSkippedQuietly) {
     EXPECT_EQ(renderer->stats().triangles, 0u);
 }
 
+// --- scene depth for transparent materials ---
+
+// A red box (front face at z = 1) and a blue quad that crosses that face at x = 0 under 45 degrees: left of the line
+// the quad is -x metres in front of the face, right of it behind.
+class SceneDepth : public Window {
+protected:
+    static constexpr float kFade = 0.5f;
+
+    MaterialId_t fading(bool sceneDepth) {
+        const std::string name = sceneDepth ? "window_test_soft" : "window_test_hard";
+        MaterialTemplateId_t id = materials->findTemplate(name);
+        if (!id.valid()) {
+            MaterialTemplateDesc_t desc{.name = name};
+            desc.passes[0].shader = "test_scene_depth";
+            desc.parameters = {{.name = "base_color", .type = EMaterialParamType::kColor, .defaultValue = glm::vec4{0.0f, 0.0f, 1.0f, 1.0f}},
+                               {.name = "fade_distance", .defaultValue = glm::vec4{kFade}}};
+            desc.state = {.blend = EGpuBlend::kAlpha, .depthWrite = false, .cull = EGpuCullMode::kNone,
+                          .queue = EMaterialQueue::kTransparent, .sceneDepth = sceneDepth};
+            id = materials->createTemplate(desc);
+            EXPECT_TRUE(id.valid()) << materials->lastError();
+        }
+        ownMaterials.push_back(materials->create(id));
+        return ownMaterials.back();
+    }
+
+    std::vector<DrawItem_t> scene(MaterialId_t quadMaterial) {
+        const glm::mat4 tilted = glm::rotate(glm::translate(glm::mat4{1.0f}, {0.0f, 0.0f, 1.0f}), glm::radians(45.0f), {0.0f, 1.0f, 0.0f});
+        return {{.mesh = quad(), .material = quadMaterial, .transform = tilted},
+                {.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f}), .transform = glm::scale(glm::mat4{1.0f}, glm::vec3{2.0f})}};
+    }
+
+    // The pixel that shows a world position in a view with an explicit rectangle.
+    static Pixel_t shown(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, const glm::vec3& at) {
+        const glm::vec4 clip = view.projection * view.view * glm::vec4{at, 1.0f};
+        const float u = clip.x / clip.w * 0.5f + 0.5f;
+        const float v = 0.5f - clip.y / clip.w * 0.5f;
+        return pixel(pixels, targetWidth, view.x + static_cast<uint32_t>(u * static_cast<float>(view.width)),
+                     view.y + static_cast<uint32_t>(v * static_cast<float>(view.height)));
+    }
+
+    // Blue of the quad `gap` metres in front of the box face (gap < 0: behind it).
+    static int blueAt(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, float gap) {
+        return shown(pixels, targetWidth, view, {-gap, 0.0f, 1.0f + gap}).b;
+    }
+
+    static void expectSoft(const std::vector<std::byte>& pixels, uint32_t targetWidth, const ViewDesc_t& view, int tolerance) {
+        EXPECT_NEAR(blueAt(pixels, targetWidth, view, 0.1f), 51, tolerance);    // 0.1 / kFade
+        EXPECT_NEAR(blueAt(pixels, targetWidth, view, 0.25f), 128, tolerance);  // 0.25 / kFade
+        EXPECT_GT(blueAt(pixels, targetWidth, view, 0.7f), 250);
+        EXPECT_LT(blueAt(pixels, targetWidth, view, -0.2f), 5);  // the depth test stays
+    }
+};
+
+TEST_F(SceneDepth, ATransparentQuadFadesWhereItMeetsTheOpaqueBox) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    expectSoft(graphics->readTexture(into), 256, view, 12);
+    EXPECT_EQ(renderer->stats().passes, 3u);  // opaque, linear depth, transparent
+    EXPECT_EQ(renderer->stats().drawCalls, 3u);
+    EXPECT_EQ(renderer->stats().batches, 2u);
+}
+
+TEST_F(SceneDepth, WithoutTheFlagTheQuadIsCutHardInOnePass) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(false));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    const std::vector<std::byte> pixels = graphics->readTexture(into);
+    EXPECT_GT(blueAt(pixels, 256, view, 0.1f), 250);
+    EXPECT_LT(blueAt(pixels, 256, view, -0.1f), 5);
+    EXPECT_EQ(renderer->stats().passes, 1u);
+    EXPECT_EQ(renderer->stats().drawCalls, 2u);
+}
+
+// Two rectangles of one target (perspective and orthographic, different sizes) and a third view into another texture.
+TEST_F(SceneDepth, ViewsOfDifferentSizesEachReadTheirOwnDepth) {
+    const GpuTextureHandle_t shared = target(400, 256);
+    const GpuTextureHandle_t other = target(180, 180);
+    ViewDesc_t left = frontView(shared);
+    left.width = left.height = 256;
+    ViewDesc_t right = viewFrom(4.0f, shared);
+    right.x = 256;
+    right.y = 40;
+    right.width = right.height = 144;
+    right.projection = glm::orthoRH_ZO(-1.5f, 1.5f, -1.5f, 1.5f, 0.5f, 30.0f);
+    ViewDesc_t third = viewFrom(3.5f, other);
+    third.width = third.height = 180;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(left);
+        renderer->setView(right);
+        renderer->setView(third);
+        renderer->submit(items);
+    })) << renderer->lastError();
+    EXPECT_EQ(renderer->stats().passes, 9u);
+    const std::vector<std::byte> pixels = graphics->readTexture(shared);
+    expectSoft(pixels, 400, left, 12);
+    expectSoft(pixels, 400, right, 16);
+    expectSoft(graphics->readTexture(other), 180, third, 12);
+}
+
+TEST_F(SceneDepth, TheFadeIsTheSameWithRenderScale) {
+    const GpuTextureHandle_t into = target(256, 256);
+    ViewDesc_t view = frontView(into);
+    view.width = view.height = 256;
+    const std::vector<DrawItem_t> items = scene(fading(true));
+    for (const float scale : {0.5f, 2.0f}) {
+        ASSERT_TRUE(vars->set("render_scale", scale).has_value());
+        vars->commit();
+        const bool settled = settle([&] {
+            renderer->setView(view);
+            renderer->submit(items);
+        });
+        vars->clear("render_scale", EVarSource::kUser);
+        vars->commit();
+        ASSERT_TRUE(settled) << renderer->lastError();
+        SCOPED_TRACE(scale);
+        expectSoft(graphics->readTexture(into), 256, view, 16);
+    }
+}
+
+// Two views, shadows, transparency, text and lines with none of the optional features: what it costs is fixed here, so
+// a new feature cannot make every game pay for it. The picture's hash differs per device, so it is only recorded
+// (--gtest_output=json) to compare two builds on one machine.
+TEST_F(Window, ASceneWithoutOptionalFeaturesCostsTheSame) {
+    const GpuTextureHandle_t into = target(256, 256);
+    lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, -0.5f}, .intensity = 2.0f, .castsShadows = true}));
+    lights.push_back(lighting->create({.kind = ELightKind::kPoint, .position = {1.0f, 1.0f, 2.0f}, .color = {1.0f, 0.3f, 0.1f}, .intensity = 3.0f}));
+    const MeshHandle_t mesh = box();
+    const MaterialId_t white = material("lit", {0.8f, 0.7f, 0.6f, 1.0f});
+    const DrawItem_t ground{.mesh = plane(6.0f), .material = white, .transform = glm::translate(glm::mat4{1.0f}, {0.0f, -1.0f, 0.0f})};
+    const DrawItem_t solid{.mesh = mesh, .material = white, .transform = glm::rotate(glm::mat4{1.0f}, 0.5f, {0.3f, 1.0f, 0.0f})};
+    const DrawItem_t glass{.mesh = mesh, .material = material("window_test_blend", {0.0f, 0.4f, 1.0f, 0.5f}),
+                           .transform = glm::translate(glm::mat4{1.0f}, {0.6f, 0.0f, 0.8f})};
+    ASSERT_TRUE(settle([&] {
+        ViewDesc_t left = frontView(into);
+        left.width = 128;
+        ViewDesc_t right = left;
+        right.x = 128;
+        right.height = 100;
+        renderer->setView(left);
+        renderer->setView(right);
+        for (const DrawItem_t& item : {ground, solid, glass}) {
+            renderer->submit(item);
+        }
+        renderer->submitText({.family = font, .utf8 = "HI", .height = 0.5f, .color = glm::vec4{1.0f}});
+        renderer->submitDebugLine({-3.0f, 0.5f, 0.0f}, {3.0f, 0.5f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f});
+    }));
+    uint64_t hash = 1469598103934665603ull;
+    for (const std::byte b : graphics->readTexture(into)) {
+        hash = (hash ^ std::to_integer<uint64_t>(b)) * 1099511628211ull;
+    }
+    const RenderStats_t& s = renderer->stats();
+    RecordProperty("picture", std::to_string(hash));
+    EXPECT_EQ(s.passes, 4u);  // shadow + colour, per view
+    EXPECT_EQ(s.drawCalls, 26u);
+    EXPECT_EQ(s.shadowDrawCalls, 16u);
+    EXPECT_EQ(s.triangles, 164u);
+    EXPECT_EQ(s.batches, 6u);
+}
+
 // The host begins the graphics frame: the renderer draws into it and leaves presenting to the host.
 TEST_F(Window, RendererDrawsIntoAFrameTheHostBegan) {
     const DrawItem_t item{.mesh = box(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f})};

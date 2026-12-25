@@ -138,6 +138,7 @@ private:
     void defineVars();
     [[nodiscard]] bool createDefaults();
     void createBuiltIns();
+    void ensureFarDepth();
     [[nodiscard]] const Template_t* findTemplateSlot(MaterialTemplateId_t id) const;
     [[nodiscard]] const Pass_t* findPass(MaterialPassId_t id) const;
     [[nodiscard]] Instance_t* findInstance(MaterialId_t id);
@@ -190,6 +191,9 @@ private:
 
     std::array<GpuTextureHandle_t, 3> m_defaultTextures{};  // by EMaterialTextureDefault
     GpuSamplerHandle_t m_sampler;
+    // "Very far" for templates with sceneDepth in a pass without it; made with the first such template.
+    GpuTextureHandle_t m_farDepth;
+    GpuSamplerHandle_t m_farDepthSampler;
 };
 
 }  // namespace zigzag

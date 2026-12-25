@@ -10,6 +10,7 @@ constexpr uint64_t kTargetKeepFrames = 3;  // a pooled texture unused this many 
         case ETargetUse::kHdr: return "render-hdr";
         case ETargetUse::kDepth: return "render-depth";
         case ETargetUse::kOutput: return "render-output";
+        case ETargetUse::kSceneDepth: return "render-scene-depth";
     }
     return "";
 }

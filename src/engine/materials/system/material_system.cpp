@@ -66,6 +66,8 @@ void CMaterialSystem::shutdown() {
         m_graphics->destroy(texture);
     }
     m_graphics->destroy(m_sampler);
+    m_graphics->destroy(m_farDepth);
+    m_graphics->destroy(m_farDepthSampler);
     if (IFiles* fileSystem = files::get()) {
         for (const Template_t& t : m_templates) {
             if (t.watch != 0) {
@@ -85,6 +87,8 @@ void CMaterialSystem::shutdown() {
     m_requested.clear();
     m_defaultTextures = {};
     m_sampler = {};
+    m_farDepth = {};
+    m_farDepthSampler = {};
     m_fileReloads = 0;
     m_graphics = nullptr;
     m_shaders = nullptr;
@@ -119,6 +123,23 @@ bool CMaterialSystem::createDefaults() {
     }
     const bool ok = m_sampler.valid() && std::ranges::all_of(m_defaultTextures, &GpuTextureHandle_t::valid);
     return ok || fail(std::string{"default textures / sampler: "} + m_graphics->lastError());
+}
+
+void CMaterialSystem::ensureFarDepth() {
+    if (m_farDepth.valid()) {
+        return;
+    }
+    constexpr float kFar = 1e9f;
+    m_farDepth = m_graphics->createTexture(
+        {.width = 1, .height = 1, .format = EGpuFormat::kR32Float, .usage = EGpuTextureUsage::kSampled, .debugName = "material far depth"},
+        std::as_bytes(std::span{&kFar, 1}));
+    m_farDepthSampler = m_graphics->createSampler({.minFilter = EGpuFilter::kNearest,
+                                                   .magFilter = EGpuFilter::kNearest,
+                                                   .mipFilter = EGpuFilter::kNearest,
+                                                   .debugName = "material far depth"});
+    if (!m_farDepth.valid() || !m_farDepthSampler.valid()) {
+        fail(std::string{"far depth texture / sampler: "} + m_graphics->lastError());
+    }
 }
 
 void CMaterialSystem::createBuiltIns() {
@@ -251,6 +272,9 @@ void CMaterialSystem::setDesc(uint32_t index, const MaterialTemplateDesc_t& desc
         m_templateNames.erase(found);
     }
     t.desc = desc;
+    if (desc.state.sceneDepth) {
+        ensureFarDepth();
+    }
     m_templateNames[desc.name] = index;
     ++t.revision;
     t.shaderError.clear();

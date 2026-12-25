@@ -262,7 +262,7 @@ std::optional<std::string> readState(const json& file, MaterialRenderState_t& st
     const bool ok = readEnum(value, "blend", kBlends, state.blend) && readEnum(value, "depth_compare", kCompares, state.depthCompare) &&
                     readEnum(value, "cull", kCulls, state.cull) && readEnum(value, "queue", kQueues, state.queue) &&
                     readBool(value, "depth_test", state.depthTest) && readBool(value, "depth_write", state.depthWrite) &&
-                    readBool(value, "cast_shadow", state.castShadow);
+                    readBool(value, "cast_shadow", state.castShadow) && readBool(value, "scene_depth", state.sceneDepth);
     if (!ok) {
         return "\"state\": a bad value";
     }

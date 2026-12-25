@@ -116,6 +116,12 @@ std::optional<std::string> validate(const MaterialTemplateDesc_t& desc) {
     if (desc.parameters.size() > kMaterialMaxParameters || desc.textures.size() > kMaterialMaxTextures) {
         return desc.name + ": too many parameters or textures";
     }
+    if (desc.state.sceneDepth && desc.state.queue != EMaterialQueue::kTransparent && desc.state.queue != EMaterialQueue::kOverlay) {
+        return desc.name + ": scene depth needs the transparent or overlay queue";
+    }
+    if (desc.state.sceneDepth && desc.textures.size() > kMaterialSceneDepthSlot) {
+        return desc.name + ": scene depth takes the last texture slot, at most 7 textures are left";
+    }
     std::set<std::string> names;
     for (const MaterialParamDesc_t& p : desc.parameters) {
         if (p.name.empty() || !names.insert(p.name).second) {

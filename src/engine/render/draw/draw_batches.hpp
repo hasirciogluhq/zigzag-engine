@@ -94,6 +94,8 @@ struct RecordContext_t {
     std::span<const LightingBinding_t> lighting;  // bound after every pipeline change (colour passes)
     RenderStats_t* stats = nullptr;
     bool shadow = false;
+    GpuTextureHandle_t sceneDepth;  // for materials that read it; invalid: they keep "very far"
+    GpuSamplerHandle_t sceneDepthSampler;
 };
 
 // Records batches into the open render pass (view block already pushed).

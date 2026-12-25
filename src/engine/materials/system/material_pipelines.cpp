@@ -127,6 +127,9 @@ ShaderId_t CMaterialSystem::requestShader(uint32_t templateIndex, EMaterialPass 
     if (desc.state.queue == EMaterialQueue::kAlphaTest) {
         options.defines.push_back({.name = "ZIGZAG_ALPHA_TEST"});
     }
+    if (desc.state.sceneDepth && !vertex && pass == EMaterialPass::kColor) {
+        options.defines.push_back({.name = "ZIGZAG_SCENE_DEPTH"});
+    }
     options.defines.insert(options.defines.end(), shader.defines.begin(), shader.defines.end());
     const ShaderId_t id = m_shaders->load(shader.shader, options);
     if (id != 0) {
@@ -365,6 +368,8 @@ void CMaterialSystem::fillOwn(Instance_t& instance, uint32_t instanceIndex, uint
     out.sortKey = sortKey(out.queue, entryIndex, prepared.textureHash, instanceIndex);
     out.status = EMaterialStatus::kReady;
     out.ready = true;
+    // A shader that never reads it has no such slot (samplerCount stops below).
+    out.sceneDepth = m_templates[instance.templateIndex].desc.state.sceneDepth && entry.samplerCount > kMaterialSceneDepthSlot;
 }
 
 CMaterialSystem::Prepared_t& CMaterialSystem::preparedFor(Instance_t& instance, uint32_t entryIndex) {
@@ -397,9 +402,15 @@ void CMaterialSystem::buildPrepared(const Instance_t& instance, const Entry_t& e
     prepared.instanceRevision = instance.revision;
 }
 
-// The texture at a material slot: the instance's, the template's default, or white for a slot it does not name.
+// The texture at a material slot: the instance's, the template's default, or white for a slot it does not name (very
+// far in the scene depth slot).
 MaterialTextureBinding_t CMaterialSystem::binding(const Instance_t& instance, const MaterialTemplateDesc_t& desc, uint32_t slot) const {
     MaterialTextureBinding_t result{.stage = EShaderStage::kFragment, .slot = slot, .sampler = m_sampler};
+    if (desc.state.sceneDepth && slot == kMaterialSceneDepthSlot) {
+        result.texture = m_farDepth;
+        result.sampler = m_farDepthSampler;
+        return result;
+    }
     if (slot >= desc.textures.size()) {
         result.texture = m_defaultTextures[static_cast<std::size_t>(EMaterialTextureDefault::kWhite)];
         return result;

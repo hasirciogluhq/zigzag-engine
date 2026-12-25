@@ -96,15 +96,35 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
     graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
 
-    const RecordContext_t context{.graphics = m_graphics,
-                                  .items = m_items,
-                                  .bones = m_bones,
-                                  .instanceBuffer = m_instanceBuffer.buffer(),
-                                  .lighting = m_lighting != nullptr ? m_lighting->bindings() : std::span<const LightingBinding_t>{},
-                                  .stats = &m_stats};
+    RecordContext_t context{.graphics = m_graphics,
+                            .items = m_items,
+                            .bones = m_bones,
+                            .instanceBuffer = m_instanceBuffer.buffer(),
+                            .lighting = m_lighting != nullptr ? m_lighting->bindings() : std::span<const LightingBinding_t>{},
+                            .stats = &m_stats};
     // Queues in order; world-space text and debug lines after the transparent queue, the overlay queue last.
-    const auto overlay = std::ranges::partition_point(view.color, [](const Batch_t& batch) { return batch.queue < EMaterialQueue::kOverlay; });
-    recordBatches(context, std::span{view.color.begin(), overlay});
+    const auto startOf = [&view](EMaterialQueue queue) {
+        return std::ranges::partition_point(view.color, [queue](const Batch_t& batch) { return batch.queue < queue; });
+    };
+    const auto overlay = startOf(EMaterialQueue::kOverlay);
+    auto next = view.color.begin();
+    if (std::ranges::any_of(view.color, [](const Batch_t& batch) { return batch.material->sceneDepth; })) {
+        // The opaque scene first, its depth into a texture, then the rest in a second pass over the same targets.
+        next = startOf(EMaterialQueue::kTransparent);
+        recordBatches(context, std::span{view.color.begin(), next});
+        graphics.endRenderPass();
+        context.sceneDepth = m_sceneDepth.record(graphics, *m_shaders, m_targets, depth, view.hdrWidth, view.hdrHeight,
+                                                 view.desc.projection, m_stats, m_lastError);
+        context.sceneDepthSampler = m_sceneDepth.sampler();
+        pass.colors[0].load = EGpuLoadOp::kLoad;
+        pass.depth.load = EGpuLoadOp::kLoad;
+        pass.debugName = "render-transparent";
+        graphics.beginRenderPass(pass);
+        ++m_stats.passes;
+        graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
+        graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);  // the depth pass used this slot
+    }
+    recordBatches(context, std::span{next, overlay});
     m_worldText.draw(graphics, view.viewInverse, view.desc.layerMask, m_stats);
     m_lines.draw(graphics, m_stats);
     recordBatches(context, std::span{overlay, view.color.end()});

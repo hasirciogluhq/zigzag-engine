@@ -85,6 +85,7 @@ void CRenderSystem::shutdown() {
     if (m_graphics != nullptr) {
         m_meshes.destroyAll();
         m_targets.destroyAll(*m_graphics);
+        m_sceneDepth.destroy(*m_graphics);
         m_instanceBuffer.destroy(*m_graphics);
         m_lines.destroy(*m_graphics);
         m_worldText.destroy(*m_graphics);

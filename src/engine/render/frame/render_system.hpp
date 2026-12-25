@@ -6,6 +6,7 @@
 #include "engine/interface/i_renderer.hpp"
 #include "engine/render/api.hpp"
 #include "engine/render/draw/draw_batches.hpp"
+#include "engine/render/frame/scene_depth.hpp"
 #include "engine/render/overlay/debug_lines.hpp"
 #include "engine/render/overlay/world_text.hpp"
 #include "engine/render/resources/dynamic_buffer.hpp"
@@ -124,6 +125,7 @@ private:
 
     CMeshes m_meshes;
     CTargetPool m_targets;
+    CSceneDepth m_sceneDepth;
     CDynamicBuffer m_instanceBuffer;
     CDebugLines m_lines;
     CWorldText m_worldText;

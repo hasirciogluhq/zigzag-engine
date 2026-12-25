@@ -169,6 +169,9 @@ void recordBatches(const RecordContext_t& context, std::span<const Batch_t> batc
             for (const MaterialTextureBinding_t& texture : material.textures) {
                 graphics.bindTexture(texture.stage, texture.slot, texture.texture, texture.sampler);
             }
+            if (material.sceneDepth && context.sceneDepth.valid()) {
+                graphics.bindTexture(EShaderStage::kFragment, kMaterialSceneDepthSlot, context.sceneDepth, context.sceneDepthSampler);
+            }
             boundMaterial = batch.material;
         }
 

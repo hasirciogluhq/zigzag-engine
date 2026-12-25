@@ -451,4 +451,34 @@ TEST_F(Materials, TemplateStateReachesThePipelineDescription) {
     EXPECT_EQ(prepare(material, depthPass).status, EMaterialStatus::kSkipped);
 }
 
+TEST_F(Materials, SceneDepthFromAFileIsVeryFarUntilTheRendererBindsIt) {
+    writeFile(mountScratch() / "materials" / "soft.json", R"({
+        "name": "test_soft", "passes": {"color": {"shader": "test_scene_depth"}},
+        "parameters": [{"name": "base_color", "type": "color", "default": [0, 0, 1, 1]}, {"name": "fade_distance", "default": 0.5}],
+        "state": {"queue": "transparent", "cull": "none", "scene_depth": true}})");
+    const MaterialTemplateId_t id = materials->loadTemplate("materials/soft.json");
+    const MaterialId_t material = materials->create(id);
+    const PreparedMaterial_t prepared = prepareReady(material);
+    EXPECT_TRUE(materials->templateInfo(id).desc.state.sceneDepth);
+    EXPECT_TRUE(prepared.sceneDepth);
+    ASSERT_EQ(prepared.textures.size(), kMaterialSceneDepthSlot + 1);
+    EXPECT_EQ(prepared.textures.back().slot, kMaterialSceneDepthSlot);
+    expectNear(draw(prepared), {0, 0, 255, 255});  // nothing near: not faded
+    EXPECT_FALSE(prepareReady(unlit()).sceneDepth);
+}
+
+TEST_F(Materials, SceneDepthNeedsATransparentQueueAndAFreeTextureSlot) {
+    MaterialTemplateDesc_t desc{.name = "test_scene_depth_rules"};
+    desc.passes[0].shader = "test_scene_depth";
+    desc.state.sceneDepth = true;
+    EXPECT_FALSE(materials->createTemplate(desc).valid());  // opaque
+    desc.state.queue = EMaterialQueue::kTransparent;
+    for (uint32_t i = 0; i < kMaterialMaxTextures; ++i) {
+        desc.textures.push_back({.name = "map" + std::to_string(i)});
+    }
+    EXPECT_FALSE(materials->createTemplate(desc).valid());  // slot 7 is taken
+    desc.textures.pop_back();
+    EXPECT_TRUE(materials->createTemplate(desc).valid()) << materials->lastError();
+}
+
 }  // namespace

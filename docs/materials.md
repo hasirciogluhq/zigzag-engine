@@ -52,6 +52,7 @@ Fixed; the full table is at the top of `i_materials.hpp`. In short:
 | fragment | b1 | material parameters | materials (`prepare`) |
 | fragment | b2 | 3D: lights (`lighting.hlsli`, `i_lighting.hpp`); 2D: `MaterialLight2DBlock_t` | lighting / render2d |
 | fragment | t0..t7 | material textures in template order | materials (`prepare`, holes filled with white) |
+| fragment | t7, only with `state.sceneDepth` | linear view depth of the opaque scene (below) | renderer |
 | fragment | t8..t15, storage buffers | shadow atlas, light lists | lighting |
 
 Vertex inputs: mesh templates read location 0 position, 1 normal, 2 uv (+ 3 joints, 4 weights skinned; + 8..11 model columns instanced); sprite templates 0 position, 1 uv, 2 colour; `sky` has no input (`draw(3, 1, 0)`). The stand-ins read location 0 and the object block, so a 2D pass pushes an identity object block once.
@@ -86,7 +87,7 @@ Colours (`kColor`) are entered as sRGB and packed linear (rgb^2.2). A parameter 
     "textures": [ { "name": "wear_map", "default": "black" } ],
     "defaults": { "base_color": [0.8, 0.6, 0.4, 1], "roughness": 0.7 },
     "state": { "blend": "none", "depth_test": true, "depth_write": true, "depth_compare": "less",
-               "cull": "back", "queue": "opaque", "cast_shadow": true }
+               "cull": "back", "queue": "opaque", "cast_shadow": true, "scene_depth": false }
 }
 ```
 
@@ -103,6 +104,25 @@ Every field is optional except that the result needs a colour pass shader (from 
 
 Include `material_common.hlsli` (view / object / bone blocks, mesh inputs, `meshVertex`, `applyFog`, the `ZIGZAG_MATERIAL_*` register macros), declare the parameter block at `ZIGZAG_MATERIAL_REGISTER` with member names equal to the parameter names, textures at `ZIGZAG_MATERIAL_TEXTURE(n)` in template order, and include `lighting.hlsli` (fragment, colour pass only) for 3D lighting or `material_light2d.hlsli` for 2D lights. Templates are never destroyed while the module runs.
 
+### Reading the scene depth (soft particles, water edges)
+
+A template of the transparent or overlay queue with `state.sceneDepth = true` (file: `"scene_depth": true`) can read how far the opaque scene of the same view is. Its fragment shader is compiled with `ZIGZAG_SCENE_DEPTH`, and `material_common.hlsli` then offers:
+
+| Function | Gives |
+| --- | --- |
+| `sceneDepth(input.position)` | view depth of the opaque scene at this pixel (metres from the camera plane) |
+| `viewDepth(input.worldPosition)` | view depth of a world position |
+| `sceneDepthFade(input, distance)` | 0 where the surface touches the scene, 1 from `distance` metres in front of it |
+
+```hlsl
+float4 color = base_color;
+#ifdef ZIGZAG_SCENE_DEPTH
+color.a *= sceneDepthFade(input, fade_distance);
+#endif
+```
+
+The depth sits in texture slot 7, so such a template names at most 7 textures (`createTemplate` refuses 8, and any other queue). Templates without the flag keep all 8. Where there is no scene depth (`render2d`, or the first frames while the renderer's own shader compiles) the slot holds "very far": nothing fades. What it costs the frame: [rendering.md](rendering.md). Fixture: `assets/shaders/test_scene_depth.hlsl`.
+
 ## Tests
 
-`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description.
+`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description, scene depth from a file (and "very far" without a renderer), the queue and slot rules of scene depth.
