@@ -25,4 +25,9 @@ float4 fragment_pair(PostVertexOut_t input) : SV_Target0 {
     return postOutput(float4(postPass0.SampleLevel(postPass0Sampler, input.uv, 0.0).r,
                              postPass1.SampleLevel(postPass1Sampler, input.uv, 0.0).r, 0.0, 1.0));
 }
+
+// The picture's red and the width it is drawn at.
+float4 fragment_scene(PostVertexOut_t input) : SV_Target0 {
+    return postOutput(float4(sampleInput(input.uv).r, postSize.x, 0.0, 1.0));
+}
 #endif

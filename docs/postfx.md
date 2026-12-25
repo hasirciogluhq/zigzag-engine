@@ -116,9 +116,10 @@ desc.prePasses = {{.entry = "fragment_table", .width = 1024, .height = 32},     
 - A pre-pass has the same bindings as the effect (`t0` is the effect's input colour, `b1` its parameters) plus images of the pre-passes before it. `postSize` is the size of its own image. It returns the raw value, not `postOutput`.
 - `postfx_passes.hlsli` declares the images: number n is `postPass<n>` at `t7 + n`, with linear filtering (use `Load` for exact texels; 32 bit float images are never filtered). An image cannot be read by the pass that draws it.
 - `.images` lists the pre-passes that a pass reads: `{4, 2}` puts the image of pre-pass 4 into `postPass0` and that of 2 into `postPass1`. Empty means all before it. A pass reads at most 8, so later passes of a longer chain need the list, and so does the effect's own pass (`PostEffectDesc_t::images`).
+- The size counts from the frame's input, the scene picture. With `.sourceSize = true` it counts from the picture that the effect receives, which is larger when `render_scale` is below 1 and an effect before it has already drawn at the output size. A pass that filters the finished picture (antialiasing, sharpening) needs this, or the result is softer.
 - `.format` is the format of the image, by default RGBA16F. It must be a colour format that the device can draw into.
-- `.setup` is a function that fills the pass's own uniform block, for constants that are worked out on the CPU (filter weights). It is bound at `b1` in place of the parameters; the shader declares its own `cbuffer` there. The function gets the sizes, the quality, the `render` argument and `IPostFx`, whose `value()` gives the parameters. It returns the bytes used (at most `kGpuMaxUniformBytes`), the rest of the block is 0. Returning 0 skips the pass: its image is white for passes that read it, and is not published.
-- The images come from the pool of intermediate targets. They live for this one run of the effect (a published image until the last effect of this `render`), so nothing is kept between frames. When one cannot be made, the effect copies its input.
+- `.setup` is a function that fills the pass's own uniform block, for constants that are worked out on the CPU (filter weights). It is bound at `b1` in place of the parameters (in a compute pass beside them); the shader declares its own `cbuffer` there. The function gets the sizes, the quality, the `render` argument and `IPostFx`, whose `value()` gives the parameters. It returns the bytes used (at most `kGpuMaxUniformBytes`), the rest of the block is 0. Returning 0 skips the pass: its image is white for passes that read it, and is not published.
+- The images come from the pool of intermediate targets. They live for this one run of the effect, a published image until the last effect of this `render`, and one with `.keep` until the next frame (below). When one cannot be made, the effect copies its input.
 - A disabled effect runs no pre-pass and holds no image.
 
 With `.viewMatrices = true` the shaders include `postfx_view.hlsli`: `postView`, `postProjection`, `postInverseView` (its last column is the eye) and `postInverseProjection` of the view being drawn. Who calls `IPostFx::render` without the renderer fills `PostRenderDesc_t::view` and `projection`. The fixture `assets/shaders/test_postfx_passes.hlsl` uses both.
@@ -153,12 +154,98 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 
 - `postRead<n>` is read n, in every pass of the effect. `postfx_inputs.hlsli` declares only the reads that the effect lists, so a wrong number does not compile.
 - With `.imagesOnly = true` an effect has no pass of its own (`entry` is not used, `shader` only for pre-passes that name none). It runs only when an enabled effect after it reads one of its images, so switching the reader off switches the maker off.
-- The publisher off, its shader not ready or its pass skipped: the fallback, without a message. A publisher that runs after the reader, or a name that no registered effect publishes: the fallback, and `lastError()` and the log name the effect and the image once.
+- The publisher off, its shader not ready or its pass skipped: the fallback, without a message. A publisher that runs after the reader, or a name that no registered effect publishes: the fallback, and `lastError()` and the log name the effect and the image once. `.optional = true` on a read says that nobody has to register a publisher, then only the wrong order is reported.
 - Several effects may publish the same name: the last one before the reader counts. This is how a game replaces the bloom of a tone mapping by its own.
-- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, then the reads), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
+- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, the reads, the kept images), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
 - A picture-sized image costs memory for the whole `render`; publish the small one.
 
 The fixtures are `test_postfx_publish.hlsl` and `test_postfx_read.hlsl`.
+
+### Images kept from frame to frame
+
+A pre-pass with `.keep = true` finds its own image of the last frame again: for eye adaptation, or anything that builds up over frames.
+
+```cpp
+postfx->registerEffect({.name = "adapt", .shader = "adapt",
+                        .prePasses = {{.entry = "fragment_adapt", .width = 1, .height = 1, .publish = "exposure", .keep = true}},
+                        .imagesOnly = true});
+
+postfx->render({.stack = stack, .input = hdrColor, .output = output,
+                .deltaSeconds = delta, .historyId = 1, .historyValid = !firstFrame && !cameraJumped});
+```
+
+```hlsl
+#include "postfx_common.hlsli"
+#include "postfx_inputs.hlsli"
+
+float4 fragment_adapt(PostVertexOut_t input) : SV_Target0 {
+    float now = luminance(sampleInput(float2(0.5, 0.5)).rgb);
+    float before = postKept0.SampleLevel(postKept0Sampler, input.uv, 0.0).r;
+    return postHistoryValid() ? lerp(before, now, 0.05) : now;
+}
+```
+
+- `postKept<n>` is the image of the n-th pass with `.keep`, in every pass of the effect. `postfx_inputs.hlsli` declares only those that exist.
+- The images belong to a stack and a `historyId`. The caller of `render` gives each camera its own number, the same every frame, and renders it once per frame. With 0 nothing is kept.
+- `postHistoryValid()` is false, and every kept image of the effect is a 1×1 image of 0, when `historyValid` is false (first frame, camera cut), when the effect or one of its kept passes did not run in the last frame of the view, or when an image has a new size. An effect must work without history.
+- An image is freed when its pass does not run in a frame of the view, when the size changes, when the stack is destroyed, and after more than 3 `pump()` calls without a frame of the view. While the effect runs, each view holds one image per kept pass; a second one to draw into comes from the pool.
+- `IRenderer` does not set `historyId` yet, so through it nothing is kept.
+
+### Compute passes
+
+A pre-pass with `.compute = true` is a compute shader that writes every pixel of its image, for work that a full-screen draw cannot do. With `.depth` above 1 the image is a 3D image.
+
+```cpp
+desc.prePasses = {{.entry = "compute_grid", .width = 32, .height = 18, .compute = true, .depth = 16},
+                  {.entry = "compute_blur", .compute = true}};
+```
+
+```hlsl
+#include "postfx_compute.hlsli"
+#include "postfx_passes.hlsli"
+
+#ifdef POST_ENTRY_compute_grid
+POST_IMAGE(postInput, 0)
+POST_IMAGE(postDepth, 1)
+
+[numthreads(4, 4, 4)]
+void compute_grid(uint3 id : SV_DispatchThreadID) {
+    float2 uv = (float2(id.xy) + 0.5) * postSize.zw;
+    postTargetVolume[id] = postInput.SampleLevel(postInputSampler, uv, 0.0) * postDepth.SampleLevel(postDepthSampler, uv, 0.0).r;
+}
+#endif
+
+#ifdef POST_ENTRY_compute_blur
+POST_VOLUME(postPass0Volume, 0)
+
+[numthreads(8, 8, 1)]
+void compute_blur(uint3 id : SV_DispatchThreadID) {
+    float2 uv = (float2(id.xy) + 0.5) * postSize.zw;
+    postTarget[id.xy] = postPass0Volume.SampleLevel(postPass0VolumeSampler, float3(uv, 0.5), 0.0);
+}
+#endif
+```
+
+- The number of thread groups follows from the size and `[numthreads]`. The last groups may reach over the edge; writes there do nothing.
+- The entry writes `postTarget`, or `postTargetVolume` in a pass with a depth, and nothing else.
+- Compute registers have no gaps, so an entry gets only the textures that it reads. `POST_IMAGE(name, register)` and `POST_VOLUME(name, register)` declare them under the names of the fragment passes. The compiler counts everything the file declares, so each compute entry is in a file of its own, or in `#ifdef POST_ENTRY_<entry>` with its images (defined for the compute passes, and for every pass of an effect with 3D images).
+- Uniform blocks: `b0` and `b1` as in a fragment pass, but in `space2`. From `b2` on, without a gap: a block of the pass's own, under any name, that `.setup` fills (it does not replace the parameters here), and the view's matrices from `postfx_view.hlsli`, at `b2` or at the register defined as `POST_VIEW_SLOT` (no flag needed). `postfx_sun.hlsli` is for fragment passes.
+- A 3D image is `postPass<n>Volume` (or `postKept<n>Volume`) in the other passes of the effect, fragment passes included. It cannot be published. The 2D name does not exist then, so a mistake does not compile.
+- `registerEffect` refuses a compute pass on a device without compute, a format it cannot write, and a `.depth` without `.compute`. A compute shader that reads a name its pass does not have fails with the name in `lastError()`.
+
+The fixture is `test_postfx_compute.hlsl`.
+
+### At the size of the scene
+
+With `.stage = EPostStage::kScene` an effect draws the picture at the size of `PostRenderDesc_t::input`, before a kOutput effect enlarges it. At `render_scale` 0.5 it shades a quarter of the pixels.
+
+- Such effects must run before every enabled kOutput effect that draws. One that does not is skipped, and `lastError()` names both once. The built-ins are kOutput, so give it a place at the start (`.place = kBefore, .relativeTo = ""`) or use `setOrder`.
+- When only kScene effects run and the sizes differ, the last picture is scaled into the output at the end.
+- Pre-passes count their size from the scene picture in both stages, unless they set `.sourceSize`.
+
+### What an effect needs from the renderer
+
+`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` neither asks nor fills them yet, and no shader binding exists for the two images: an effect that declares a need gets nothing today.
 
 ## Volumes
 
@@ -176,12 +263,12 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 - Intermediate targets are RGBA16F at the output size (bloom levels and the depth-of-field images at half sizes and below, pre-passes at the size and format they ask for), pooled, and freed after 8 `render` calls without use, so they follow a resize. The last effect writes straight into the output.
 - Variables (on the `IVars` given to `initialize`): `postfx_enable` (bool, on), `postfx_quality` (0..2, 1: bloom levels 3 / 5 / 7, FXAA search steps 4 / 8 / 12, depth-of-field taps 8 / 16 / 24), and `postfx_<effect>` for every built-in (bool, on: off skips the effect in every stack).
-- `stats()`: passes, effects that ran, pixels shaded and whether it copied, for the last `render`; targets and their bytes alive now.
+- `stats()`: passes (draws and compute passes), effects that ran, pixels shaded and whether it copied, for the last `render`; targets and their bytes alive now.
 - Without `graphics` the module still keeps stacks and volumes and resolves them (tools, tests); `render` does nothing.
 
 ## Not done
 
-- **Auto exposure**: needs an average-luminance reduction and adaptation over time (state kept per stack between frames). Exposure is manual only.
+- **Auto exposure**: no built-in effect. A custom one can keep its image between frames, but `IRenderer` does not give views a `historyId` yet.
 - **SSAO**: post-multiplying the finished image darkens direct light too; done properly it is an input to the ambient term of lighting / materials, and it needs normals the renderer does not write. Left out instead of a half effect.
 - **Motion blur** and **TAA**: need a velocity buffer (and for TAA the previous frame and a jittered projection); the renderer provides none.
 - **Custom effect inputs normals / velocity**: same reason; only colour and depth exist.
@@ -189,4 +276,4 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 ## Tests
 
-`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, refused effects (textures, images, names, circles), stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, pre-passes, their image lists, formats and setup functions, images between effects and their fallbacks, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy. `SunShadow` in `window_test.cpp` (needs a display): a lit and a shadowed point through the renderer, also with several views in one frame, and a sun without shadows.
+`src/tests/e2e/postfx_test.cpp`. `PostFxSettings` (no GPU): new stack contents, typed setters, sphere / box / priority / discrete volume blending, `setOrder`, custom effect placement, refused effects (textures, images, names, circles), stale ids. `PostFxRender` (off-screen device, skipped without one; shaders compiled through `shadercompiler` + `shaders`): the empty stack copies exactly, exposure, every tonemapper, vignette, bloom spread, bloom levels by quality, pixelate blocks, palette colours only, saturation 0 is grey, chromatic aberration at the edge, FXAA on a hard diagonal, deterministic grain, order, a custom effect at its place, pre-passes, their image lists, formats and setup functions, images between effects and their fallbacks, images kept per view and when they are freed, effects at the size of the scene, the union of needs, compute passes with a 3D image and their refusals, volumes by camera position, targets after a resize, variables, stale stack, no shaders → copy. `SunShadow` in `window_test.cpp` (needs a display): a lit and a shadowed point through the renderer, also with several views in one frame, and a sun without shadows.

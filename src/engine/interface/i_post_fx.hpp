@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include <glm/ext/vector_float2.hpp>
 #include <glm/ext/vector_uint2.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
@@ -87,6 +88,35 @@ struct PostParamDesc_t {
 
 enum class EPostPlace : uint8_t { kBefore, kAfter };
 
+// What the renderer must prepare for an effect; IPostFx::needs() gives the union of the effects that would run, so nothing
+// is prepared for effects that are off. IRenderer prepares none of these yet.
+enum class EPostNeed : uint8_t {
+    kNone = 0,
+    kSurface = 1 << 0,  // normal, roughness, reflectance per pixel
+    kMotion = 1 << 1,   // where each pixel was one frame ago
+    kJitter = 1 << 2,   // the picture moves by less than a pixel each frame
+};
+
+[[nodiscard]] constexpr EPostNeed operator|(EPostNeed a, EPostNeed b) {
+    return static_cast<EPostNeed>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+[[nodiscard]] constexpr bool hasFlag(EPostNeed value, EPostNeed flag) {
+    return (static_cast<uint8_t>(value) & static_cast<uint8_t>(flag)) != 0;
+}
+
+struct PostNeeds_t {
+    EPostNeed flags = EPostNeed::kNone;
+    uint32_t jitterSamples = 0;  // the largest of the effects with kJitter; 0: no jitter
+};
+
+// The size an effect draws the picture at.
+enum class EPostStage : uint8_t {
+    kOutput,  // the size of the output. The first of them enlarges a smaller scene picture
+    kScene,   // the size of the scene picture (PostRenderDesc_t::input), before it is enlarged. Must run before every
+              // enabled kOutput effect that draws; one that does not is skipped, and lastError() names both once
+};
+
 // What a pre-pass's setup function sees.
 struct PostPassContext_t {
     glm::uvec2 inputSize{0};   // the colour the effect reads (t0)
@@ -95,11 +125,13 @@ struct PostPassContext_t {
     const IPostFx* postfx = nullptr;  // value(stack, ...) gives the parameters of this render(), volumes blended in
     PostStackId_t stack;
     const PostRenderDesc_t* frame = nullptr;  // the render() argument: time, matrices, camera
-    // The images the pass reads: its pre-pass images (t7 on), then PostEffectDesc_t::reads. 0 x 0: a pass that was skipped.
+    // The images the pass reads: its pre-pass images (t7 on), PostEffectDesc_t::reads, then the kept images. 0 x 0: a pass
+    // that was skipped.
     std::span<const glm::uvec2> imageSizes;
+    bool historyValid = false;  // the kept images hold the last frame (postHistoryValid() in the shader)
 };
 // Fills the pass's own uniform block, bound at b1 in place of the parameters. `block` (kGpuMaxUniformBytes, all 0) follows
-// the HLSL layout. Returns the bytes used; 0: the pass is skipped. Called on the main thread inside render().
+// the HLSL layout. (A compute pass has both: its own block is the one of any other name, "postfx_compute.hlsli".) Returns the bytes used; 0: the pass is skipped. Called on the main thread inside render().
 using PostPassSetupFn = uint32_t (*)(const PostPassContext_t& context, std::span<std::byte> block, void* user);
 
 // A pass that runs before a custom effect's own pass and draws an image for it: a smaller copy of the scene, a depth
@@ -108,7 +140,7 @@ using PostPassSetupFn = uint32_t (*)(const PostPassContext_t& context, std::span
 struct PostPassDesc_t {
     std::string shader;  // "": the effect's shader file
     std::string entry = "fragment_main";
-    // The image size. 0: the frame's input size, rounded up to a power of two when `powerOfTwo` is set, then halved
+    // The image size. 0: the frame's input size (see sourceSize), rounded up to a power of two when `powerOfTwo` is set, then halved
     // `halvings` times (at least 1 pixel).
     uint32_t width = 0;
     uint32_t height = 0;
@@ -121,6 +153,18 @@ struct PostPassDesc_t {
     std::string publish;  // effects that run later read the image under this name (PostEffectDesc_t::reads); "": nobody
     PostPassSetupFn setup = nullptr;
     void* user = nullptr;  // handed to setup
+    // The image stays until the next frame of this view (PostRenderDesc_t::historyId), where every pass of the effect
+    // reads it as postKept<n> ("postfx_inputs.hlsli"), n counting the kept passes of the effect. It is dropped when the
+    // size changes, when the pass or the effect does not run in a frame of the view, and 3 frames after the view is gone.
+    bool keep = false;
+    // `entry` is a compute shader (EShaderKind::kCompute) that writes every pixel of the image: "postfx_compute.hlsli". It
+    // runs in as many thread groups as the image needs. Refused on a device without GpuCaps_t::compute, and with a format
+    // the device cannot write.
+    bool compute = false;
+    uint32_t depth = 1;  // > 1: a 3D image with this many slices (compute only, cannot be published)
+    // Sizes count from the picture the effect receives (t0) in place of the frame's input. They differ when an effect before
+    // it has already enlarged a smaller scene: a pass that filters the finished picture sets this, or it gets softer.
+    bool sourceSize = false;
 };
 
 // An image that another effect publishes (PostPassDesc_t::publish).
@@ -129,6 +173,7 @@ struct PostReadDesc_t {
     // Every channel of the 1x1 image that is bound when nobody published it before this effect in this render(): the
     // publisher is off, was skipped or runs later. The largest finite half float is 65504.
     float fallback = 1.0f;
+    bool optional = false;  // that no registered effect publishes the image is fine: the fallback without a message
 };
 
 // A custom effect: one full-screen fragment shader. It includes "postfx_common.hlsli" and follows its bindings
@@ -159,6 +204,9 @@ struct PostEffectDesc_t {
     // Only the pre-passes run and the picture goes on unchanged; `entry` is not used. The effect runs only when an enabled
     // effect after it reads one of its images.
     bool imagesOnly = false;
+    EPostNeed needs = EPostNeed::kNone;  // what the renderer must prepare
+    EPostStage stage = EPostStage::kOutput;
+    uint32_t jitterSamples = 8;  // with kJitter: positions before the pattern repeats, at least 1
 };
 
 enum class EPostVolumeShape : uint8_t {
@@ -204,6 +252,19 @@ struct PostRenderDesc_t {
     SunShadow_t sun;
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
+    // For effects with PostEffectDesc_t::needs, and for setup functions. IRenderer does not fill the fields below yet, and
+    // no shader binding reads the images, the last matrices and the jitter yet.
+    GpuTextureHandle_t surface;
+    GpuTextureHandle_t motion;
+    glm::mat4 previousView{1.0f};
+    glm::mat4 previousProjection{1.0f};
+    glm::vec2 jitter{0.0f};  // pixels of the scene picture
+    glm::vec2 previousJitter{0.0f};
+    float deltaSeconds = 0.0f;  // since the last frame of this view
+    // Whose kept images (PostPassDesc_t::keep) these are: the same number each frame for the same camera, rendered once per
+    // frame and stack. 0: nothing is kept.
+    uint32_t historyId = 0;
+    bool historyValid = false;  // false: the first frame, or the camera jumped: images of the last frame are not read
 };
 
 struct PostFxDesc_t {
@@ -217,11 +278,11 @@ struct PostFxDesc_t {
 
 // The last render() call, except targets / targetBytes (alive now).
 struct PostFxStats_t {
-    uint32_t passes = 0;  // full-screen draws
+    uint32_t passes = 0;  // full-screen draws and compute passes
     uint32_t effects = 0;  // effects that ran
     uint64_t pixelsShaded = 0;
     bool copied = false;  // nothing ran: the input was copied
-    uint32_t targets = 0;  // intermediate targets in the pool
+    uint32_t targets = 0;  // intermediate targets in the pool, kept images included
     uint64_t targetBytes = 0;
 };
 
@@ -234,7 +295,8 @@ public:
     // could not be made (see lastError()).
     virtual bool initialize(const PostFxDesc_t& desc) = 0;
     virtual void shutdown() = 0;  // frees every GPU resource
-    // Main thread, once per frame after IShaders::pump(): turns ready bytecode into GPU shaders (hot reload too).
+    // Main thread, once per frame after IShaders::pump(): turns ready bytecode into GPU shaders (hot reload too) and frees
+    // the kept images of views that are gone.
     virtual void pump() = 0;
     // Every shader (built-in and custom) is ready. Until the built-ins are, render() copies; a custom effect whose
     // shader is not ready (or failed) is skipped.
@@ -259,7 +321,8 @@ public:
 
     // --- custom effects. false, with the effect's name and the reason in lastError(): the name is taken, the placement
     // names no effect, too many parameters, pre-passes or textures in one pass, a default of the wrong type, a repeated name,
-    // a pass that reads an image not drawn before it, or effects that read each other's images in a circle.
+    // a pass that reads an image not drawn before it, a pass this device cannot run, or effects that read each other's
+    // images in a circle.
     virtual bool registerEffect(const PostEffectDesc_t& desc) = 0;
 
     // --- volumes (belong to one stack)
@@ -281,6 +344,10 @@ public:
     // follow the output's size (a target unused for a few renders is freed).
     virtual void render(const PostRenderDesc_t& desc) = 0;
     [[nodiscard]] virtual PostFxStats_t stats() const = 0;
+
+    // The union of PostEffectDesc_t::needs over the effects that render() would run for a camera at this position (volumes
+    // can turn effects on), with a depth image. Resolves the stack like render(). Nothing for a stale id.
+    [[nodiscard]] virtual PostNeeds_t needs(PostStackId_t stack, const glm::vec3& position) = 0;
 };
 
 inline constexpr char kPostFxInterface[] = "PostFx001";

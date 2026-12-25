@@ -8,6 +8,8 @@
 //   t1 / s1    the depth (0..1, 1 = far), point filtering; a white 1x1 texture when the frame has none
 //   t2..t5     the effect's texture parameters, in declaration order (white 1x1 when not set)
 //
+// A compute pass (PostPassDesc_t::compute) has b0 and b1 in space2, and its images through "postfx_compute.hlsli".
+//
 // A fragment entry returns postOutput(colour): it applies the sRGB encoding when this pass writes an output that
 // needs it.
 #ifndef ZIGZAG_POSTFX_COMMON_HLSLI
@@ -31,18 +33,26 @@ PostVertexOut_t vertex_fullscreen(uint id : SV_VertexID) {
 }
 #endif
 
-#ifdef ZIGZAG_FRAGMENT
-cbuffer PostFrame_t : register(b0, space3) {
+#ifdef ZIGZAG_COMPUTE
+#define POST_UNIFORM_SPACE space2
+#else
+#define POST_UNIFORM_SPACE space3
+#endif
+
+#if defined(ZIGZAG_FRAGMENT) || defined(ZIGZAG_COMPUTE)
+cbuffer PostFrame_t : register(b0, POST_UNIFORM_SPACE) {
     float4 postSize;    // target width, height, 1 / width, 1 / height
     float4 postSource;  // t0 width, height, 1 / width, 1 / height
     float4 postTime;    // time (seconds, from the caller), quality 0..2, has depth (0 / 1), encode sRGB (0 / 1)
-    float4 postCamera;  // near, far, orthographic (0 / 1), 0
+    float4 postCamera;  // near, far, orthographic (0 / 1), kept images hold the last frame (0 / 1)
 };
 
-cbuffer PostParams_t : register(b1, space3) {
+cbuffer PostParams_t : register(b1, POST_UNIFORM_SPACE) {
     float4 postParams[POSTFX_MAX_PARAMS];
 };
+#endif
 
+#ifdef ZIGZAG_FRAGMENT
 Texture2D<float4> postInput : register(t0, space2);
 SamplerState postInputSampler : register(s0, space2);
 Texture2D<float4> postDepth : register(t1, space2);
@@ -60,12 +70,19 @@ float4 sampleInput(float2 uv) {
     return postInput.SampleLevel(postInputSampler, uv, 0.0);
 }
 
+float sampleDepth(float2 uv) {
+    return postDepth.SampleLevel(postDepthSampler, uv, 0.0).r;
+}
+#endif
+
+#if defined(ZIGZAG_FRAGMENT) || defined(ZIGZAG_COMPUTE)
 bool hasDepth() {
     return postTime.z > 0.5;
 }
 
-float sampleDepth(float2 uv) {
-    return postDepth.SampleLevel(postDepthSampler, uv, 0.0).r;
+// false: the kept images (postfx_inputs.hlsli) are 0, in the first frame, after a cut and after a new size.
+bool postHistoryValid() {
+    return postCamera.w > 0.5;
 }
 
 // Distance from the camera plane in world units (near..far).
@@ -94,7 +111,9 @@ float postHash(float3 p) {
     p += dot(p, p.zyx + 31.32);
     return frac((p.x + p.y) * p.z);
 }
+#endif
 
+#ifdef ZIGZAG_FRAGMENT
 float4 postOutput(float4 color) {
     if (postTime.w > 0.5) {
         return float4(linearToSrgb(saturate(color.rgb)), color.a);
