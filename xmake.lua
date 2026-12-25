@@ -46,7 +46,7 @@ end
 
 local package_configs = {
     -- One SDL per process: platform, graphics and debugui must share it, so it is never linked statically.
-    libsdl3 = {shared = not is_plat("macosx") or nil},
+    libsdl3 = {shared = true},
     imgui = {sdl3 = true},
     harfbuzz = {freetype = true},
 }
@@ -92,9 +92,7 @@ for name in pairs(required) do
     local version = package_versions[name]
     add_requires(version and (name .. " " .. version) or name, conf)
 end
-if not is_plat("macosx") then
-    add_requireconfs("imgui.libsdl3", {override = true, system = false, configs = {shared = true}})
-end
+add_requireconfs("imgui.libsdl3", {override = true, system = not is_plat("macosx") and false or nil, configs = {shared = true}})
 if is_plat("linux") then
     -- SDL opens the window system's libraries at run time and needs only their headers to build: the system's -dev
     -- packages (docs/building.md, "Linux").
