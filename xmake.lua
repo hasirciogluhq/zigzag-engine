@@ -50,6 +50,27 @@ local package_configs = {
     imgui = {sdl3 = true},
     harfbuzz = {freetype = true},
 }
+-- Pinned: a build next month uses the same libraries, and an update is a change of its own.
+local package_versions = {
+    box2d = "v3.1.1",  -- 3.2 changed the pre-solve callback and world positions (physics2d)
+    entt = "v4.0.0",
+    glm = "1.0.3",
+    glslang = "1.4.335+0",
+    imgui = "v1.92.9+b-docking",
+    joltphysics = "v5.7.0",
+    miniaudio = "0.11.26",
+    sheenbidi = "v3.0.0",
+    ["spirv-cross"] = "1.3.268+0",
+    spdlog = "v1.17.0",
+    stb = "2026.03.18",
+    yoga = "v3.2.1",
+}
+if not is_plat("macosx") then  -- there these may come from Homebrew, in the version it has
+    table.join2(package_versions, {
+        assimp = "v6.0.6", brotli = "v1.2.1", freetype = "2.14.1", harfbuzz = "15.2.0", libsdl3 = "3.4.20",
+        libsodium = "1.0.22", lz4 = "v1.11.1", nlohmann_json = "v3.12.0", zlib = "v1.4", zstd = "v1.6.0",
+    })
+end
 -- macOS: zlib from the SDK; assimp from Homebrew, because the xmake recipe's minizip fails on the zlib lookup there.
 local system_packages = is_plat("macosx") and {zlib = true, assimp = true} or {}
 
@@ -68,7 +89,8 @@ for name in pairs(required) do
     elseif not is_plat("macosx") then
         conf.system = false  -- a build machine's own libraries must not end up in a release
     end
-    add_requires(name, conf)
+    local version = package_versions[name]
+    add_requires(version and (name .. " " .. version) or name, conf)
 end
 if not is_plat("macosx") then
     add_requireconfs("imgui.libsdl3", {override = true, system = false, configs = {shared = true}})
