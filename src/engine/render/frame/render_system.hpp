@@ -6,6 +6,7 @@
 #include "engine/interface/i_renderer.hpp"
 #include "engine/render/api.hpp"
 #include "engine/render/draw/draw_batches.hpp"
+#include "engine/render/frame/motion.hpp"
 #include "engine/render/frame/scene_depth.hpp"
 #include "engine/render/frame/view_history.hpp"
 #include "engine/render/overlay/debug_lines.hpp"
@@ -28,7 +29,7 @@ namespace zigzag {
 //   each view -> materials->prepare once per material pass and variant -> sort + batch per view -> one upload
 //   (instances, lines, text) -> per view:
 //   shadow views into lighting's atlas, lighting->upload, the surface pass when a post effect wants it, the colour pass
-//   into a pooled HDR + depth target, postfx into the view's output.
+//   into a pooled HDR + depth target, the motion pass when a post effect wants it, postfx into the view's output.
 // render_system.cpp: lifecycle, meshes, submission. frame_prepare.cpp: the CPU side of endFrame (views, lights,
 // culling, materials, batches). frame_record.cpp: endFrame and the passes it records.
 class RENDER_API CRenderSystem final : public IRenderer {
@@ -87,13 +88,16 @@ private:
         std::vector<std::vector<Batch_t>> shadows;  // per lighting.shadowViews
         bool wantsSurface = false;                  // an effect of its stack has EPostNeed::kSurface
         std::vector<Batch_t> surface;
+        bool wantsMotion = false;  // an effect of its stack has EPostNeed::kMotion, and there is a last frame
+        std::vector<Batch_t> motion;
     };
 
-    enum class EPassKind : uint8_t { kColor, kShadow, kSurface };
-    static constexpr size_t kPassKindCount = 3;
+    enum class EPassKind : uint8_t { kColor, kShadow, kSurface, kMotion };
+    static constexpr size_t kPassKindCount = 4;
     static constexpr size_t kColor = static_cast<size_t>(EPassKind::kColor);
     static constexpr size_t kShadow = static_cast<size_t>(EPassKind::kShadow);
     static constexpr size_t kSurface = static_cast<size_t>(EPassKind::kSurface);
+    static constexpr size_t kMotion = static_cast<size_t>(EPassKind::kMotion);
 
     static constexpr char kVarScale[] = "render_scale";
     static constexpr char kVarInstancing[] = "render_instancing";
@@ -108,9 +112,11 @@ private:
     [[nodiscard]] bool registerColorPasses();
     void ensureShadowPasses(EGpuFormat format, float biasConstant, float biasSlope);
     void ensureSurfacePasses();
+    void ensureMotionPasses();
     void addItem(const DrawItem_t& item);
     void resolveViews(const std::optional<GpuFrame_t>& frame);
     void resolveHistory(View_t& view, const PostNeeds_t& needs);
+    void storeDraws();
     void prepareLighting();
     void cullViews();
     void selectViewItems();
@@ -124,7 +130,9 @@ private:
     void recordShadows(View_t& view);
     // The view's surface image; `depth` is used for the depth test and holds nothing after it. Invalid: not wanted, or failed.
     [[nodiscard]] GpuTextureHandle_t recordSurface(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
-    void resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface);
+    // Where each pixel was one frame ago, from the finished depth. Invalid: not wanted, no last frame, or failed.
+    [[nodiscard]] GpuTextureHandle_t recordMotion(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
+    void resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface, GpuTextureHandle_t motion);
     [[nodiscard]] LightingView_t lightingView(const View_t& view) const;
     [[nodiscard]] bool instancingEnabled() const;
     [[nodiscard]] std::array<const PreparedTable_t*, kDrawSlotCount> tablesOf(EPassKind kind) const;
@@ -148,12 +156,13 @@ private:
     CMeshes m_meshes;
     CTargetPool m_targets;
     CSceneDepth m_sceneDepth;
+    CCameraMotion m_cameraMotion;
     CDynamicBuffer m_instanceBuffer;
     CDebugLines m_lines;
     CWorldText m_worldText;
     EGpuFormat m_depthFormat = EGpuFormat::kD32Float;
 
-    // material passes by kind and slot (shadow and surface passes have no full-screen slot)
+    // material passes by kind and slot (shadow, surface and motion passes have no full-screen slot)
     std::array<std::array<MaterialPassId_t, kDrawSlotCount>, kPassKindCount> m_passes{};
     EGpuFormat m_shadowFormat = EGpuFormat::kUndefined;
     float m_shadowBiasConstant = 0.0f;
@@ -179,6 +188,10 @@ private:
     std::vector<std::pair<MaterialId_t, const GpuMesh_t*>> m_staticDraws;  // scratch
     size_t m_lastPreparedView = 0;
     CViewHistories m_histories;
+    CDrawHistory m_drawHistory;
+    bool m_storesDraws = false;  // a view of this frame wants motion
+    std::vector<PreviousDraw_t> m_previous;  // per item; empty: no view wants motion
+    bool m_sharedMotionReported = false;   // two draws with one motionId are reported once
     bool m_sharedHistoryReported = false;  // two views with one historyId are reported once
 
     RenderCaps_t m_caps;

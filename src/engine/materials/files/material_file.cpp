@@ -129,20 +129,21 @@ std::expected<MaterialShaderDesc_t, std::string> readShader(const json& value) {
     return shader;
 }
 
-// The surface shader. A file with a colour shader of its own does not inherit the one of its base, which may place the
-// vertices somewhere else: the engine's fallback follows the file's own vertex shader.
-std::optional<std::string> readSurface(const json& passes, const MaterialShaderDesc_t& baseColor, MaterialTemplateDesc_t& desc) {
-    if (passes.contains("surface") && !passes["surface"].is_null()) {
-        std::expected<MaterialShaderDesc_t, std::string> shader = readShader(passes["surface"]);
+// The surface or motion shader. A file with a colour shader of its own does not inherit the one of its base, which may place
+// the vertices somewhere else: the engine's fallback takes its place.
+std::optional<std::string> readExtraPass(const json& passes, const char* key, const MaterialShaderDesc_t& baseColor,
+                                         const MaterialTemplateDesc_t& desc, MaterialShaderDesc_t& out) {
+    if (passes.contains(key) && !passes[key].is_null()) {
+        std::expected<MaterialShaderDesc_t, std::string> shader = readShader(passes[key]);
         if (!shader) {
-            return "surface: " + shader.error();
+            return std::string{key} + ": " + shader.error();
         }
-        desc.surface = std::move(*shader);
+        out = std::move(*shader);
         return std::nullopt;
     }
     const MaterialShaderDesc_t& color = desc.passes[static_cast<std::size_t>(EMaterialPass::kColor)];
-    if (passes.contains("surface") || color.shader != baseColor.shader || color.vertexEntry != baseColor.vertexEntry) {
-        desc.surface = {};
+    if (passes.contains(key) || color.shader != baseColor.shader || color.vertexEntry != baseColor.vertexEntry) {
+        out = {};
     }
     return std::nullopt;
 }
@@ -171,7 +172,10 @@ std::optional<std::string> readPasses(const json& file, MaterialTemplateDesc_t& 
         }
         desc.passes[pass] = std::move(*shader);
     }
-    return readSurface(file["passes"], base, desc);
+    if (std::optional<std::string> error = readExtraPass(file["passes"], "surface", base, desc, desc.surface)) {
+        return error;
+    }
+    return readExtraPass(file["passes"], "motion", base, desc, desc.motion);
 }
 
 template <typename Item>

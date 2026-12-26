@@ -73,6 +73,7 @@ private:
         WatchId_t watch = 0;
         uint32_t loadTicket = 0;  // the newest load; older results are dropped
         bool surfaceReported = false;  // that it has no surface shader is logged once
+        bool motionReported = false;   // the same for its motion shader
     };
 
     struct Pass_t {
@@ -158,6 +159,8 @@ private:
     ShaderId_t loadShader(const std::string& file, const ShaderOptions_t& options);
     void requestSurfaceFallback(Entry_t& entry);
     void reportSurfaceFallback(uint32_t templateIndex);
+    void requestMotion(Entry_t& entry);
+    void reportMotionFallback(uint32_t templateIndex);
     [[nodiscard]] uint32_t entryFor(uint32_t templateIndex, uint32_t passIndex, EMaterialVariant variant);
     void destroyEntries(uint32_t templateIndex);
     static void onShaderChanged(ShaderId_t id, void* user);

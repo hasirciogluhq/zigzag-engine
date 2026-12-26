@@ -18,7 +18,8 @@ using material_templates::kErrorIndex;
 using material_templates::kFallbackIndex;
 
 // By EMaterialPass.
-constexpr std::array kPassDefines{"ZIGZAG_PASS_COLOR", "ZIGZAG_PASS_DEPTH", "ZIGZAG_PASS_SHADOW", "ZIGZAG_PASS_SURFACE"};
+constexpr std::array kPassDefines{"ZIGZAG_PASS_COLOR", "ZIGZAG_PASS_DEPTH", "ZIGZAG_PASS_SHADOW", "ZIGZAG_PASS_SURFACE",
+                                  "ZIGZAG_PASS_MOTION"};
 
 // "": the renderer binds everything the surface shader reads. It has no lights in that pass.
 std::string surfaceFault(const ShaderReflection_t* fragment) {
@@ -179,6 +180,38 @@ void CMaterialSystem::reportSurfaceFallback(uint32_t templateIndex) {
     }
 }
 
+// Every material has the engine's fragment shader here, which compares the depth. The vertex shader is the material's own or places
+// the mesh by its transform and bones.
+void CMaterialSystem::requestMotion(Entry_t& entry) {
+    const ShaderDefine_t pass{.name = kPassDefines[static_cast<std::size_t>(EMaterialPass::kMotion)]};
+    entry.fragment = loadShader("material_fallback", {.kind = EShaderKind::kFragment, .entry = "fragment_motion", .defines = {pass}});
+    if (!m_templates[entry.templateIndex].desc.motion.shader.empty()) {
+        entry.vertex = requestShader(entry.templateIndex, EMaterialPass::kMotion, entry.variant, true, false);
+        return;
+    }
+    ShaderOptions_t options{.kind = EShaderKind::kVertex, .entry = "vertex_motion", .defines = {pass}};
+    if (hasFlag(entry.variant, EMaterialVariant::kSkinned)) {
+        options.defines.push_back({.name = "ZIGZAG_SKINNED"});
+    }
+    if (hasFlag(entry.variant, EMaterialVariant::kInstanced)) {
+        options.defines.push_back({.name = "ZIGZAG_INSTANCED"});
+    }
+    entry.vertex = loadShader("material_fallback", options);
+}
+
+void CMaterialSystem::reportMotionFallback(uint32_t templateIndex) {
+    Template_t& t = m_templates[templateIndex];
+    const std::string& shader = t.desc.passes[static_cast<std::size_t>(EMaterialPass::kColor)].shader;
+    const bool byTransform = shader == "material_lit" || shader == "material_unlit" || shader == "material_fallback";
+    if (t.motionReported || byTransform || !t.desc.motion.shader.empty() || !material_templates::hasSurface(t.desc)) {
+        return;
+    }
+    t.motionReported = true;
+    ZIGZAG_LOG_INFO("materials", "{}: the motion pass places its vertices by transform and bones. If {}.hlsl moves them in another way (wind, "
+                    "a field of view of its own), end it with ZIGZAG_MOTION_VERTEX and set MaterialTemplateDesc_t::motion (docs/materials.md)",
+                    t.desc.name, shader);
+}
+
 void CMaterialSystem::onShaderChanged(ShaderId_t id, void* user) {
     for (Entry_t& entry : static_cast<CMaterialSystem*>(user)->m_entries) {
         if (entry.alive && (entry.vertex == id || entry.fragment == id)) {
@@ -221,12 +254,16 @@ uint32_t CMaterialSystem::entryFor(uint32_t templateIndex, uint32_t passIndex, E
     entry.revision = m_nextRevision++;
     if (pass.kind == EMaterialPass::kSurface) {
         reportSurfaceFallback(templateIndex);
+    } else if (pass.kind == EMaterialPass::kMotion) {
+        reportMotionFallback(templateIndex);
     }
     if (material_templates::skippedIn(t.desc, pass.kind)) {
         entry.status = EMaterialStatus::kSkipped;
         entry.dirty = false;
     } else if (pass.kind == EMaterialPass::kSurface && t.desc.surface.shader.empty()) {
         requestSurfaceFallback(entry);
+    } else if (pass.kind == EMaterialPass::kMotion) {
+        requestMotion(entry);
     } else {
         const bool noInput = pass.vertexLayout.attributeCount == 0;
         entry.vertex = requestShader(templateIndex, pass.kind, variant, true, noInput);
@@ -321,6 +358,10 @@ void CMaterialSystem::readLayout(Entry_t& entry) {
     entry.blockSize = 0;
     entry.offsets.assign(params.size(), -1);
     entry.sizes.assign(params.size(), 0);
+    if (m_passes[entry.passIndex].desc.kind == EMaterialPass::kMotion) {
+        entry.samplerCount = 0;  // the renderer binds the one texture of fragment_motion
+        return;
+    }
     const ShaderReflection_t* reflection = m_shaders->reflection(entry.fragment);
     entry.samplerCount = reflection != nullptr ? reflection->samplerCount() : 0;
     if (reflection == nullptr) {
@@ -423,6 +464,8 @@ void CMaterialSystem::fillOwn(Instance_t& instance, uint32_t instanceIndex, uint
     out.ready = true;
     // A shader that never reads it has no such slot (samplerCount stops below).
     out.sceneDepth = m_templates[instance.templateIndex].desc.state.sceneDepth && entry.samplerCount > kMaterialSceneDepthSlot;
+    out.ownMotion = m_passes[entry.passIndex].desc.kind == EMaterialPass::kMotion &&
+                    !m_templates[instance.templateIndex].desc.motion.shader.empty();
 }
 
 CMaterialSystem::Prepared_t& CMaterialSystem::preparedFor(Instance_t& instance, uint32_t entryIndex) {

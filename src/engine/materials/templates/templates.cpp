@@ -139,6 +139,9 @@ std::optional<std::string> validate(const MaterialTemplateDesc_t& desc) {
 }
 
 const MaterialShaderDesc_t& shaderOf(const MaterialTemplateDesc_t& desc, EMaterialPass pass) {
+    if (pass == EMaterialPass::kMotion) {
+        return desc.motion;
+    }
     return pass == EMaterialPass::kSurface ? desc.surface : desc.passes[static_cast<std::size_t>(pass)];
 }
 
@@ -151,6 +154,9 @@ bool hasSurface(const MaterialTemplateDesc_t& desc) {
 bool skippedIn(const MaterialTemplateDesc_t& desc, EMaterialPass pass) {
     if (pass == EMaterialPass::kSurface) {
         return !hasSurface(desc) || (desc.surface.shader.empty() && desc.state.queue == EMaterialQueue::kAlphaTest);
+    }
+    if (pass == EMaterialPass::kMotion) {
+        return !hasSurface(desc);
     }
     if (shaderOf(desc, pass).shader.empty()) {
         return true;

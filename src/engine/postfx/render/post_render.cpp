@@ -187,6 +187,9 @@ bool CPostFx::createSolids(const PostEffect_t& effect) {
             return false;
         }
     }
+    if (hasFlag(effect.needs, EPostNeed::kMotion) && !make(m_zero, 0, false)) {
+        return false;
+    }
     return std::ranges::all_of(effect.prePasses, [&](const PostPassDesc_t& pass) {
         const bool volume = pass.depth > 1;
         return (!volume || make(m_whiteVolume, 255, true)) && (!pass.keep || make(volume ? m_zeroVolume : m_zero, 0, volume));
@@ -805,11 +808,11 @@ std::vector<PostImage_t> CPostFx::readImages(const PostEffect_t& effect) const {
     return images;
 }
 
-PostImage_t CPostFx::surfaceImage() const {
-    const GpuTextureInfo_t info = m_graphics->textureInfo(m_frame.desc->surface);
-    PostImage_t image{.texture = m_noSurface, .width = 1, .height = 1, .format = EGpuFormat::kRgba16Float, .unfiltered = true};
+PostImage_t CPostFx::sceneImage(GpuTextureHandle_t texture, GpuTextureHandle_t missing) const {
+    const GpuTextureInfo_t info = m_graphics->textureInfo(texture);
+    PostImage_t image{.texture = missing, .width = 1, .height = 1, .format = EGpuFormat::kRgba16Float, .unfiltered = true};
     if (info.width > 0) {
-        image.texture = m_frame.desc->surface;
+        image.texture = texture;
         image.width = info.width;
         image.height = info.height;
         image.format = info.format;
@@ -871,7 +874,10 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
             list.push_back(images[image]);
         }
         if (hasFlag(effect.needs, EPostNeed::kSurface)) {
-            list.push_back(surfaceImage());
+            list.push_back(sceneImage(m_frame.desc->surface, m_noSurface));
+        }
+        if (hasFlag(effect.needs, EPostNeed::kMotion)) {
+            list.push_back(sceneImage(m_frame.desc->motion, m_zero));
         }
         list.insert(list.end(), reads.begin(), reads.end());
         list.insert(list.end(), kept.begin(), kept.end());

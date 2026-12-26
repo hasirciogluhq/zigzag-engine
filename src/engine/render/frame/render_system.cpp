@@ -11,11 +11,11 @@
 namespace zigzag {
 namespace {
 
-[[nodiscard]] GpuVertexLayout_t slotVertexLayout(EDrawSlot slot) {
+[[nodiscard]] GpuVertexLayout_t slotVertexLayout(EDrawSlot slot, bool motion = false) {
     switch (slot) {
         case EDrawSlot::kStatic: return meshVertexLayout(EVertexLayout::kPosNormalUv, false);
         case EDrawSlot::kSkinned: return meshVertexLayout(EVertexLayout::kPosNormalUvSkin, false);
-        case EDrawSlot::kInstanced: return meshVertexLayout(EVertexLayout::kPosNormalUv, true);
+        case EDrawSlot::kInstanced: return meshVertexLayout(EVertexLayout::kPosNormalUv, true, motion);
         case EDrawSlot::kFullscreen: return {};
     }
     return {};
@@ -86,6 +86,7 @@ void CRenderSystem::shutdown() {
         m_meshes.destroyAll();
         m_targets.destroyAll(*m_graphics);
         m_sceneDepth.destroy(*m_graphics);
+        m_cameraMotion.destroy(*m_graphics);
         m_instanceBuffer.destroy(*m_graphics);
         m_lines.destroy(*m_graphics);
         m_worldText.destroy(*m_graphics);
@@ -111,6 +112,9 @@ void CRenderSystem::shutdown() {
     m_viewItemRanges.clear();
     m_instances.clear();
     m_histories.clear();
+    m_drawHistory = {};
+    m_previous.clear();
+    m_sharedMotionReported = false;
     m_sharedHistoryReported = false;
     for (auto& tables : m_tables) {
         for (PreparedTable_t& table : tables) {
@@ -176,6 +180,22 @@ void CRenderSystem::ensureSurfacePasses() {
     }
 }
 
+// Registered by the first view with an effect that wants the motion. No depth target: the shader reads the finished depth.
+void CRenderSystem::ensureMotionPasses() {
+    if (m_passes[kMotion][slotIndex(EDrawSlot::kStatic)].valid()) {
+        return;
+    }
+    constexpr std::array kNames{"render-motion", "render-motion-skinned", "render-motion-instanced"};
+    for (size_t slot = 0; slot < slotIndex(EDrawSlot::kFullscreen); ++slot) {
+        MaterialPassDesc_t desc{.name = kNames[slot],
+                                .kind = EMaterialPass::kMotion,
+                                .vertexLayout = slotVertexLayout(static_cast<EDrawSlot>(slot), true),
+                                .colorTargetCount = 1};
+        desc.colorFormats[0] = kMotionFormat;
+        m_passes[kMotion][slot] = m_materials->registerPass(desc);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // meshes
 // ---------------------------------------------------------------------------
@@ -235,7 +255,8 @@ void CRenderSystem::addItem(const DrawItem_t& item) {
                        .lodCount = static_cast<uint32_t>(lodCount),
                        .layer = item.layer,
                        .castShadow = item.castShadow,
-                       .fullscreen = item.fullscreen});
+                       .fullscreen = item.fullscreen,
+                       .motionId = item.motionId});
     m_bones.insert(m_bones.end(), item.bones.begin(), item.bones.begin() + static_cast<std::ptrdiff_t>(boneCount));
     m_lodMeshes.insert(m_lodMeshes.end(), item.lods.begin(), item.lods.begin() + static_cast<std::ptrdiff_t>(lodCount));
 }

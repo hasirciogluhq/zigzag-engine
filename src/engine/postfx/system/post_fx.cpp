@@ -167,6 +167,9 @@ std::vector<std::string> imageNames(const PostEffect_t& effect, std::span<const 
     if (hasFlag(effect.needs, EPostNeed::kSurface)) {
         names.emplace_back("postSurface");
     }
+    if (hasFlag(effect.needs, EPostNeed::kMotion)) {
+        names.emplace_back("postMotion");
+    }
     for (std::size_t i = 0; i < effect.reads.size(); ++i) {
         add("postRead", i, 1);
     }
@@ -176,8 +179,8 @@ std::vector<std::string> imageNames(const PostEffect_t& effect, std::span<const 
     return names;
 }
 
-// Where the surface, the reads and the kept images are bound differs from pass to pass, and which of the images are 3D:
-// postfx_surface.hlsli, postfx_inputs.hlsli and postfx_passes.hlsli declare them from here.
+// Where the surface, the motion, the reads and the kept images are bound differs from pass to pass, and which of the images are 3D:
+// postfx_surface.hlsli, postfx_motion.hlsli, postfx_inputs.hlsli and postfx_passes.hlsli declare them from here.
 std::vector<ShaderDefine_t> fragmentDefines(const PostEffect_t& effect, std::span<const uint32_t> images) {
     std::vector<ShaderDefine_t> defines;
     for (std::size_t i = 0; i < images.size(); ++i) {
@@ -188,6 +191,9 @@ std::vector<ShaderDefine_t> fragmentDefines(const PostEffect_t& effect, std::spa
     std::size_t slot = kPostPassImageSlot + images.size();
     if (hasFlag(effect.needs, EPostNeed::kSurface)) {
         defines.push_back({.name = "ZIGZAG_POST_SURFACE", .value = std::to_string(slot++)});
+    }
+    if (hasFlag(effect.needs, EPostNeed::kMotion)) {
+        defines.push_back({.name = "ZIGZAG_POST_MOTION", .value = std::to_string(slot++)});
     }
     for (std::size_t i = 0; i < effect.reads.size(); ++i) {
         defines.push_back({.name = "ZIGZAG_POST_READ" + std::to_string(i), .value = std::to_string(slot++)});
@@ -204,6 +210,7 @@ std::string imagesFault(const PostEffectDesc_t& effect, const std::vector<uint32
     const std::size_t reads = effect.reads.size();
     const auto kept = static_cast<std::size_t>(std::ranges::count(effect.prePasses, true, &PostPassDesc_t::keep));
     const std::size_t surface = hasFlag(effect.needs, EPostNeed::kSurface) ? 1 : 0;
+    const std::size_t motion = hasFlag(effect.needs, EPostNeed::kMotion) ? 1 : 0;
     for (const uint32_t image : images) {
         if (image >= drawnBefore) {
             return std::format("reads the image of pre-pass {}, which is not drawn before it", image);
@@ -213,10 +220,11 @@ std::string imagesFault(const PostEffectDesc_t& effect, const std::vector<uint32
     if (count > kPostMaxPassImages) {
         return std::format("reads {} pre-pass images, at most {}: list the ones it needs in 'images'", count, kPostMaxPassImages);
     }
-    const std::size_t textures = kPostPassImageSlot + count + surface + reads + kept;
+    const std::size_t textures = kPostPassImageSlot + count + surface + motion + reads + kept;
     if (!compute && textures > kGpuMaxTextureSlots) {
-        return std::format("needs {} textures, at most {} ({} fixed, {} pre-pass images, {}{} reads, {} kept images)", textures,
-                           kGpuMaxTextureSlots, kPostPassImageSlot, count, surface > 0 ? "the surface, " : "", reads, kept);
+        return std::format("needs {} textures, at most {} ({} fixed, {} pre-pass images, {}{}{} reads, {} kept images)", textures,
+                           kGpuMaxTextureSlots, kPostPassImageSlot, count, surface > 0 ? "the surface, " : "",
+                           motion > 0 ? "the motion, " : "", reads, kept);
     }
     return {};
 }

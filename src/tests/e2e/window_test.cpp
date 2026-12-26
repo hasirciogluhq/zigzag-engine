@@ -1710,6 +1710,566 @@ TEST_F(Surface, TheCostOfManyDrawsIsRecorded) {
     }
 }
 
+// --- the motion pass ---
+
+class Motion : public Window {
+protected:
+    static constexpr char kEffect[] = "window_test_motion";
+    static constexpr char kJitter[] = "window_test_motion_jitter";
+    static constexpr uint32_t kPixels = 256;
+    static constexpr float kTolerance = 0.1f;  // pixels
+    enum EMode : int { kMotion, kMotionByCompute, kDifference, kPicture };
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        std::ignore = postfx->registerEffect({.name = kEffect,
+                                              .shader = "test_postfx_motion",
+                                              .parameters = {{.name = "mode", .type = EPostParamType::kInt, .defaultValue = 0}},
+                                              .prePasses = {{.entry = "compute_motion", .compute = true}},
+                                              .viewMatrices = true,
+                                              .needs = EPostNeed::kMotion});
+        std::ignore = postfx->registerEffect({.name = kJitter, .shader = "test_postfx_invert",
+                                              .parameters = {{.name = "amount", .defaultValue = 0.0f}}, .needs = EPostNeed::kJitter});
+        stack = postfx->createStack();
+        ASSERT_TRUE(postfx->setEnabled(stack, kEffect, true)) << postfx->lastError();
+        ASSERT_TRUE(postfx->setOrder(stack, std::array<std::string, 2>{kJitter, kEffect}));
+        targets.push_back(graphics->createTexture({.width = kPixels, .height = kPixels, .format = EGpuFormat::kRgba16Float,
+                                                   .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled,
+                                                   .debugName = "motion-test-target"}, {}));
+        ASSERT_TRUE(targets.back().valid()) << graphics->lastError();
+        camera = frontView(targets.back());
+        camera.postStack = stack;
+        camera.historyId = 71;
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        if (hasWindow) {
+            vars->clear("render_scale", EVarSource::kUser);
+            vars->clear("render_instancing", EVarSource::kUser);
+            vars->clear("graphics_gpu_times", EVarSource::kUser);
+            vars->commit();
+        }
+        Window::TearDown();
+    }
+
+    // The material of test_motion.hlsl.
+    MaterialId_t drifting(const std::string& name, bool withMotion, bool wrongBones = false) {
+        MaterialTemplateId_t id = materials->findTemplate(name);
+        if (!id.valid()) {
+            MaterialTemplateDesc_t desc{.name = name};
+            desc.passes[0].shader = "test_motion";
+            if (withMotion) {
+                desc.motion = {.shader = "test_motion", .vertexEntry = "vertex_motion"};
+            }
+            if (wrongBones) {
+                desc.passes[0].defines = desc.motion.defines = {{.name = "TEST_BONES_DIRECTLY"}};
+            }
+            id = materials->createTemplate(desc);
+            EXPECT_TRUE(id.valid()) << materials->lastError();
+        }
+        ownMaterials.push_back(materials->create(id));
+        return ownMaterials.back();
+    }
+
+    void mode(EMode value) const { EXPECT_TRUE(postfx->setInt(stack, kEffect, "mode", value)); }
+
+    // Until every shader is there. The game's time stands still in it.
+    void warm(const std::vector<DrawItem_t>& items) const {
+        ASSERT_TRUE(settle([&] {
+            renderer->setView(camera);
+            renderer->submit(items);
+        }));
+    }
+
+    // One frame, a tenth of a second after the last one unless `seconds` says otherwise.
+    void draw(const std::vector<DrawItem_t>& items, float seconds = 0.1f) const {
+        clock += seconds;
+        pump();
+        lighting->beginFrame();
+        renderer->beginFrame({.timeSeconds = clock, .deltaSeconds = seconds});
+        renderer->setView(camera);
+        renderer->submit(items);
+        renderer->endFrame();
+    }
+
+    std::vector<glm::vec4> image() const {
+        const std::vector<std::byte> bytes = graphics->readTexture(camera.target);
+        std::vector<glm::vec4> result(bytes.size() / 8);
+        for (size_t i = 0; i < result.size(); ++i) {
+            uint64_t half = 0;
+            std::memcpy(&half, bytes.data() + i * 8, 8);
+            result[i] = glm::unpackHalf4x16(half);
+        }
+        return result;
+    }
+
+    static glm::vec2 pixelOf(const glm::mat4& viewProjection, const glm::vec3& at) {
+        const glm::vec4 clip = viewProjection * glm::vec4{at, 1.0f};
+        return (glm::vec2{clip.x, -clip.y} / clip.w * 0.5f + 0.5f) * static_cast<float>(kPixels);
+    }
+
+    // At the pixel that shows `now`, a point that was at `before` in the frame seen by `last`. The motion of the pixel's own point
+    // differs from that by less than the tolerance, because the tests look at places where it changes slowly.
+    void expectMoved(const std::vector<glm::vec4>& picture, const glm::vec3& now, const glm::vec3& before, const ViewDesc_t& last) const {
+        const glm::vec2 here = pixelOf(camera.projection * camera.view, now);
+        const glm::vec2 wanted = here - pixelOf(last.projection * last.view, before);
+        const glm::vec4 texel = picture[static_cast<size_t>(here.y) * kPixels + static_cast<size_t>(here.x)];
+        EXPECT_NEAR(texel.x, wanted.x, kTolerance);
+        EXPECT_NEAR(texel.y, wanted.y, kTolerance);
+    }
+
+    void expectMoved(const std::vector<glm::vec4>& picture, const glm::vec3& now, const glm::vec3& before) const {
+        expectMoved(picture, now, before, camera);
+    }
+
+    static glm::mat4 at(const glm::vec3& place) { return glm::translate(glm::mat4{1.0f}, place); }
+
+    PostStackId_t stack;
+    ViewDesc_t camera;
+    static inline float clock = 9000.0f;
+};
+
+TEST_F(Motion, ABoxMovedByAKnownDistanceGivesThatVector) {
+    DrawItem_t moving{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .motionId = 5};
+    const DrawItem_t wall{.mesh = quad(), .material = material("unlit", {1.0f, 1.0f, 1.0f, 1.0f}), .transform = at({0.0f, 0.0f, -1.0f})};
+    const glm::vec3 step{0.31f, -0.17f, 0.0f};
+    const glm::vec3 face{0.0f, 0.0f, 0.5f};
+    for (const bool jitter : {false, true}) {
+        SCOPED_TRACE(jitter);
+        ASSERT_TRUE(postfx->setEnabled(stack, kJitter, jitter));
+        warm({moving, wall});
+        for (const EMode read : {kMotion, kMotionByCompute}) {
+            SCOPED_TRACE(read);
+            mode(read);
+            for (int i = 0; i < 3; ++i) {  // three places of the jitter
+                moving.transform = at({0.0f, 0.0f, 0.0f});
+                draw({moving, wall});
+                moving.transform = at(step);
+                draw({moving, wall});
+                EXPECT_EQ(renderer->stats().motionDrawCalls, 2u);
+                const std::vector<glm::vec4> picture = image();
+                expectMoved(picture, face + step, face);
+                expectMoved(picture, {-1.0f, 0.9f, -1.0f}, {-1.0f, 0.9f, -1.0f});  // the wall stands still
+                EXPECT_NEAR(picture[0].x, 0.0f, 0.001f) << "the sky too";
+            }
+        }
+    }
+    // The camera moves as well: both add up. Then the box stands still: only the camera is left.
+    mode(kMotion);
+    const ViewDesc_t last = camera;
+    camera.view = glm::lookAtRH(glm::vec3{0.6f, 0.2f, 4.7f}, glm::vec3{0.1f, 0.0f, 0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    moving.transform = at(step + step);
+    draw({moving, wall});
+    expectMoved(image(), face + step + step, face + step, last);
+    camera.view = last.view;
+    ViewDesc_t before = last;
+    before.view = glm::lookAtRH(glm::vec3{0.6f, 0.2f, 4.7f}, glm::vec3{0.1f, 0.0f, 0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    draw({moving, wall});
+    EXPECT_EQ(renderer->stats().motionDrawCalls, 1u) << "it did not move itself";
+    expectMoved(image(), face + step + step, face + step + step, before);
+}
+
+TEST_F(Motion, ASmallerPictureAndAnOrthographicCameraGiveTheSameVector) {
+    DrawItem_t moving{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .motionId = 5};
+    const glm::vec3 step{0.31f, -0.17f, 0.0f};
+    const glm::vec3 face{0.0f, 0.0f, 0.5f};
+    const glm::mat4 perspective = camera.projection;
+    for (const bool flat : {false, true}) {
+        for (const float scale : {1.0f, 0.5f}) {
+            SCOPED_TRACE(testing::Message() << "orthographic " << flat << ", render_scale " << scale);
+            camera.projection = flat ? glm::orthoRH_ZO(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 20.0f) : perspective;
+            vars->set("render_scale", scale);
+            vars->commit();
+            moving.transform = glm::mat4{1.0f};
+            warm({moving});
+            draw({moving});
+            draw({moving});
+            const ViewDesc_t last = camera;
+            camera.view = glm::translate(glm::mat4{1.0f}, {0.1f, 0.05f, 0.0f}) * camera.view;
+            moving.transform = at(step);
+            draw({moving});
+            EXPECT_EQ(renderer->stats().motionDrawCalls, 2u);
+            expectMoved(image(), face + step, face, last);
+            camera.view = last.view;
+        }
+    }
+}
+
+TEST_F(Motion, ABoneMovesTheSkinAlone) {
+    const glm::vec3 step{-0.2f, 0.25f, 0.0f};
+    const glm::vec3 face{0.0f, 0.0f, 0.5f};
+    std::array bones{glm::mat4{1.0f}, glm::mat4{1.0f}};
+    for (const bool own : {false, true}) {
+        SCOPED_TRACE(own);
+        const MaterialId_t skin = own ? drifting("window_test_drift", true) : material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+        const DrawItem_t item{.mesh = skinnedBox(), .material = skin, .transform = at({own ? -clock * 0.5f : 0.0f, 0.0f, 0.0f}),
+                              .bones = bones, .motionId = 6};
+        bones[0] = glm::mat4{1.0f};
+        warm({item});
+        draw({item}, 0.0f);
+        bones[0] = at(step);
+        draw({item}, 0.0f);
+        EXPECT_EQ(renderer->stats().motionDrawCalls, 2u);
+        expectMoved(image(), face + step, face);
+        draw({item}, 0.0f);
+        expectMoved(image(), face + step, face + step);
+    }
+}
+
+TEST_F(Motion, EachInstanceHasItsOwn) {
+    const MeshHandle_t mesh = box();
+    const std::array<glm::vec3, 3> steps{glm::vec3{0.1f, 0.0f, 0.0f}, glm::vec3{0.0f}, glm::vec3{0.0f, -0.3f, 0.0f}};
+    for (const bool own : {false, true}) {
+        SCOPED_TRACE(own);
+        const MaterialId_t look = own ? drifting("window_test_drift", true) : material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+        const auto row = [&](float moved) {
+            std::vector<DrawItem_t> items;
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const glm::vec3 place{-1.5f + 1.5f * static_cast<float>(i) - (own ? clock * 0.5f : 0.0f), 0.0f, 0.0f};
+                items.push_back({.mesh = mesh, .material = look, .transform = at(place + steps[i] * moved) * glm::scale(glm::mat4{1.0f}, glm::vec3{0.8f}),
+                                 .motionId = 10 + i});
+            }
+            return items;
+        };
+        warm(row(0.0f));
+        draw(row(0.0f), 0.0f);
+        draw(row(1.0f), 0.0f);
+        EXPECT_EQ(renderer->stats().motionDrawCalls, 2u) << "one instanced draw";
+        const std::vector<glm::vec4> picture = image();
+        for (size_t i = 0; i < steps.size(); ++i) {
+            SCOPED_TRACE(i);
+            const glm::vec3 face{-1.5f + 1.5f * static_cast<float>(i), 0.0f, 0.4f};
+            expectMoved(picture, face + steps[i], face);
+        }
+    }
+}
+
+TEST_F(Motion, AShaderWithTimeAndAFieldOfViewOfItsOwnMovesWithoutAnId) {
+    const float seconds = 0.4f;
+    const glm::vec3 face{0.0f, 0.0f, 0.5f};
+    DrawItem_t item{.mesh = box(), .material = drifting("window_test_drift", true)};
+    warm({item});
+    item.transform = at({-(clock + seconds) * 0.5f, 0.0f, 0.0f});  // in the middle in the second frame
+    draw({item}, 0.0f);
+    draw({item}, seconds);
+    expectMoved(image(), face, face - glm::vec3{seconds * 0.5f, 0.0f, 0.0f});
+
+    // The weapon in the hand: on the screen 1.8 times as far from the middle, and in front of everything.
+    ASSERT_TRUE(postfx->setEnabled(stack, kJitter, true));
+    item.motionId = 8;
+    item.transform[0][3] = 1.8f;
+    for (int i = 0; i < 4; ++i) {  // places of the jitter
+        draw({item}, 0.0f);
+        const glm::vec4 still = image()[kPixels * kPixels / 2 + kPixels / 2];
+        EXPECT_NEAR(still.x, 0.0f, i == 0 ? 100.0f : 0.02f);
+        EXPECT_NEAR(still.y, 0.0f, 0.02f);
+    }
+    const ViewDesc_t last = camera;
+    camera.view = glm::translate(glm::mat4{1.0f}, {0.0f, -0.1f, 0.0f}) * camera.view;
+    draw({item}, seconds);
+    const glm::vec2 centre{static_cast<float>(kPixels) / 2.0f};
+    const glm::vec3 now = face + glm::vec3{seconds * 0.5f, 0.0f, 0.0f};
+    const glm::vec2 here = centre + (pixelOf(camera.projection * camera.view, now) - centre) * 1.8f;
+    const glm::vec2 before = centre + (pixelOf(last.projection * last.view, face) - centre) * 1.8f;
+    const glm::vec4 texel = image()[static_cast<size_t>(here.y) * kPixels + static_cast<size_t>(here.x)];
+    EXPECT_NEAR(texel.x, (here - before).x, kTolerance);
+    EXPECT_NEAR(texel.y, (here - before).y, kTolerance);
+}
+
+TEST_F(Motion, AStillSceneWithAMovingCameraAgreesWithDepthAndMatrices) {
+    const glm::vec3 far{800.0f, 20.0f, -600.0f};  // a place far from the origin of the world
+    std::vector<DrawItem_t> items{{.mesh = plane(40.0f), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .transform = at(far)}};
+    const MeshHandle_t mesh = box();
+    for (int i = 0; i < 12; ++i) {
+        items.push_back({.mesh = mesh, .material = items[0].material,
+                         .transform = at(far + glm::vec3{static_cast<float>(i % 4) * 2.0f - 3.0f, 0.5f, static_cast<float>(i) * -1.5f}),
+                         .motionId = i % 2 == 0 ? 0u : static_cast<uint64_t>(100 + i)});
+    }
+    const auto looking = [&](float t) {
+        return glm::lookAtRH(far + glm::vec3{0.3f * t, 2.0f + 0.1f * t, 5.0f - 0.4f * t}, far + glm::vec3{0.2f * t, 1.0f, 0.0f},
+                             glm::vec3{0.0f, 1.0f, 0.0f});
+    };
+    camera.view = looking(0.0f);
+    mode(kDifference);
+    warm(items);
+    ASSERT_TRUE(postfx->setEnabled(stack, kJitter, true));
+    for (int step = 1; step < 5; ++step) {
+        SCOPED_TRACE(step);
+        camera.view = looking(static_cast<float>(step));
+        draw(items);
+        EXPECT_EQ(renderer->stats().motionDrawCalls, 1u) << "nothing moved itself";
+        float worst = 0.0f;
+        size_t surfaces = 0;
+        for (const glm::vec4& texel : image()) {
+            if (texel.z == 1.0f) {
+                worst = std::max({worst, texel.x, texel.y});
+                ++surfaces;
+            }
+        }
+        EXPECT_GT(surfaces, kPixels * kPixels / 3);
+        EXPECT_LT(worst, kTolerance);
+        RecordProperty("worstPixels", std::to_string(worst));
+    }
+    // The sky is infinitely far: walking does not move it, turning does.
+    mode(kMotion);
+    camera.view = glm::lookAtRH(far, far + glm::vec3{0.0f, 1.0f, -1.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    draw({});
+    camera.view = glm::translate(glm::mat4{1.0f}, {3.0f, 1.0f, 2.0f}) * camera.view;
+    draw({});
+    EXPECT_NEAR(glm::length(glm::vec2{image()[kPixels * kPixels / 2 + kPixels / 2]}), 0.0f, 0.01f);
+    camera.view = glm::rotate(glm::mat4{1.0f}, 0.05f, {0.0f, 1.0f, 0.0f}) * camera.view;  // to the right: the picture goes left
+    draw({});
+    const float wanted = -std::tan(0.05f) / std::tan(glm::radians(30.0f)) * static_cast<float>(kPixels) / 2.0f;
+    EXPECT_NEAR(image()[kPixels * kPixels / 2 + kPixels / 2].x, wanted, 0.2f);
+}
+
+TEST_F(Motion, NewThingsCutsAndIdsThatComeBackGiveNoFalseMotion) {
+    const MeshHandle_t mesh = box();
+    const MaterialId_t look = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const auto placed = [&](float x, uint64_t id) { return DrawItem_t{.mesh = mesh, .material = look, .transform = at({x, 0.0f, 0.0f}), .motionId = id}; };
+    const auto still = [&](const char* why) {
+        for (const glm::vec4& texel : image()) {
+            if (std::abs(texel.x) > 0.001f || std::abs(texel.y) > 0.001f) {
+                ADD_FAILURE() << why << ": " << texel.x << ", " << texel.y;
+                return;
+            }
+        }
+    };
+    const auto middle = [&] { return image()[kPixels * kPixels / 2 + kPixels / 2].x; };
+    warm({placed(0.0f, 1)});
+    draw({placed(0.0f, 1)});
+    draw({placed(0.2f, 2)});
+    still("a new thing");
+    draw({placed(0.0f, 1)});
+    still("an id that was gone for a frame");
+    draw({placed(0.2f, 1)});
+    EXPECT_GT(middle(), 5.0f);
+    draw({placed(0.2f, 0)});
+    draw({placed(-0.2f, 1)});
+    still("an id left out for one frame");
+    DrawItem_t other = placed(0.2f, 1);
+    other.mesh = box();
+    draw({other});
+    still("another mesh");
+
+    // The camera jumps in the frame in which the box moves.
+    camera.view = viewFrom(6.0f, {}).view;
+    camera.cameraCut = true;
+    other.transform = at({0.0f, 0.0f, 0.0f});
+    draw({other});
+    still("a cut");
+    EXPECT_EQ(renderer->stats().motionDrawCalls, 0u);
+    camera.cameraCut = false;
+    other.transform = at({0.2f, 0.0f, 0.0f});
+    draw({other});
+    EXPECT_GT(middle(), 5.0f) << "the frame after the cut has a last one";
+
+    // The time stands still (a pause menu): a frame is a frame.
+    draw({other}, 0.0f);
+    still("the box stopped with the time");
+    other.transform = at({0.0f, 0.0f, 0.0f});
+    draw({other}, 0.0f);
+    EXPECT_LT(middle(), -5.0f);
+
+    // Two draws with one number.
+    draw({placed(-0.6f, 9), placed(0.9f, 9)});
+    EXPECT_NE(std::string{renderer->lastError()}.find("motionId 9"), std::string::npos) << renderer->lastError();
+    draw({placed(-0.6f, 9), placed(0.6f, 9)});
+    still("the second one of a shared number");
+}
+
+// endFrame() for each view, as a host with several windows does.
+TEST_F(Motion, SeveralEndFramesOfOneTimeAreOneFrame) {
+    DrawItem_t moving{.mesh = box(), .material = material("lit", {1.0f, 1.0f, 1.0f, 1.0f}), .motionId = 5};
+    warm({moving});
+    ViewDesc_t second = camera;
+    second.historyId = 72;
+    const auto both = [&] {
+        clock += 0.1f;
+        for (const ViewDesc_t& each : {second, camera}) {
+            renderer->beginFrame({.timeSeconds = clock, .deltaSeconds = 0.1f});
+            renderer->setView(each);
+            renderer->submit(moving);
+            renderer->endFrame();
+        }
+    };
+    both();
+    moving.transform = at({0.2f, 0.0f, 0.0f});
+    both();
+    expectMoved(image(), {0.2f, 0.0f, 0.5f}, {0.0f, 0.0f, 0.5f});
+}
+
+TEST_F(Motion, OnlyTheVisiblePartOfAThingMoves) {
+    // Left half of the texture: a hole.
+    const std::array<uint8_t, 8> halves{255, 255, 255, 0, 255, 255, 255, 255};
+    targets.push_back(graphics->createTexture({.width = 2, .height = 1, .format = EGpuFormat::kRgba8Unorm}, std::as_bytes(std::span{halves})));
+    MaterialTemplateDesc_t cutout = materials->templateInfo(materials->findTemplate("lit")).desc;
+    cutout.name = "window_test_motion_cutout";
+    cutout.state.queue = EMaterialQueue::kAlphaTest;
+    if (!materials->findTemplate(cutout.name).valid()) {
+        ASSERT_TRUE(materials->createTemplate(cutout).valid());
+    }
+    const MaterialId_t holes = material(cutout.name, {1.0f, 1.0f, 1.0f, 1.0f});
+    const GpuSamplerHandle_t nearest = graphics->createSampler({.minFilter = EGpuFilter::kNearest, .magFilter = EGpuFilter::kNearest});
+    ASSERT_TRUE(materials->setTexture(holes, "base_color_map", targets.back(), nearest));
+
+    const MaterialId_t solid = material("unlit", {1.0f, 1.0f, 1.0f, 1.0f});
+    const DrawItem_t wall{.mesh = plane(20.0f), .material = solid,
+                          .transform = at({0.0f, 0.0f, -2.0f}) * glm::rotate(glm::mat4{1.0f}, glm::radians(90.0f), {1.0f, 0.0f, 0.0f})};
+    const DrawItem_t post{.mesh = box(), .material = solid,
+                          .transform = at({0.0f, 1.2f, 1.5f}) * glm::scale(glm::mat4{1.0f}, glm::vec3{4.0f, 0.5f, 0.2f})};
+    DrawItem_t moving{.mesh = box(), .material = holes, .transform = at({0.0f, 0.4f, 0.0f}), .motionId = 3};
+    warm({wall, post, moving});
+    draw({wall, post, moving});
+    moving.transform = at({0.0f, 0.5f, 0.0f});
+    draw({wall, post, moving});
+    const std::vector<glm::vec4> picture = image();
+    expectMoved(picture, {0.25f, 0.4f, 0.5f}, {0.25f, 0.3f, 0.5f});
+    const auto still = [&](const glm::vec3& place) { expectMoved(picture, place, place); };
+    still({-0.2f, 0.3f, 0.5f});  // through the hole one sees the wall
+    still({0.25f, 1.2f, 1.6f});  // the post in front of it
+    graphics->destroy(nearest);
+}
+
+TEST_F(Motion, AMaterialThatMovesItsVerticesWithoutAMotionShaderKeepsTheMotionOfTheCamera) {
+    DrawItem_t item{.mesh = box(), .material = drifting("window_test_drift_plain", false), .transform = at({-clock * 0.5f, 0.0f, 0.0f}), .motionId = 4};
+    warm({item});
+    draw({item}, 0.0f);
+    item.transform = at({0.2f - clock * 0.5f, 0.0f, 0.0f});  // the engine looks for it far away
+    draw({item}, 0.0f);
+    expectMoved(image(), {0.2f, 0.0f, 0.5f}, {0.2f, 0.0f, 0.5f});
+}
+
+TEST_F(Motion, AMotionShaderThatReadsTheBonesDirectlyFailsWithTheirName) {
+    const std::array bones{glm::mat4{1.0f}};
+    const MaterialId_t wrong = drifting("window_test_drift_bones", true, true);
+    warm({{.mesh = skinnedBox(), .material = wrong, .bones = bones, .motionId = 4}});
+    EXPECT_NE(materials->lastError(wrong).find("bones"), std::string::npos) << materials->lastError(wrong);
+    EXPECT_NE(materials->lastError(wrong).find("test_motion.hlsl"), std::string::npos) << materials->lastError(wrong);
+}
+
+TEST_F(Motion, WithoutAnEffectThatWantsItNothingIsDrawnOrStored) {
+    const std::array bones{glm::mat4{1.0f}, glm::mat4{1.0f}};
+    const std::vector<DrawItem_t> items{{.mesh = box(), .material = material("lit", {1.0f, 0.5f, 0.2f, 1.0f}), .motionId = 1},
+                                        {.mesh = skinnedBox(), .material = material("lit", {0.0f, 0.5f, 0.2f, 1.0f}),
+                                         .transform = at({1.2f, 0.0f, 0.0f}), .bones = bones, .motionId = 2}};
+    mode(kPicture);
+    warm(items);
+    draw(items);
+    const std::vector<glm::vec4> with = image();
+    const RenderStats_t on = renderer->stats();
+    EXPECT_EQ(on.motionDrawCalls, 1u);
+    EXPECT_GT(on.motionBytes, 0u);
+
+    // Without a historyId there is no last frame, and nothing to store for it.
+    camera.historyId = 0;
+    draw(items);
+    draw(items);
+    EXPECT_EQ(renderer->stats().motionDrawCalls, 0u);
+    EXPECT_EQ(renderer->stats().motionBytes, 0u);
+    camera.historyId = 71;
+
+    ASSERT_TRUE(postfx->setEnabled(stack, kEffect, false));
+    draw(items);
+    draw(items);
+    const RenderStats_t off = renderer->stats();
+    EXPECT_EQ(off.motionDrawCalls, 0u);
+    EXPECT_EQ(off.motionBytes, 0u);
+    EXPECT_EQ(on.passes, off.passes + 1);
+    EXPECT_EQ(on.drawCalls, off.drawCalls + 1);
+    EXPECT_EQ(on.batches, off.batches);
+    EXPECT_TRUE(image() == with) << "the pass must not change the picture";
+}
+
+// What the pass costs a scene of many draws. Only recorded (--gtest_output=json): the numbers are of this machine.
+TEST_F(Motion, TheCostOfManyDrawsIsRecorded) {
+    targets.push_back(graphics->createTexture({.width = 1920, .height = 1080, .format = EGpuFormat::kRgba16Float,
+                                               .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled}, {}));
+    camera.target = targets.back();
+    camera.projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 200.0f);
+    camera.view = glm::lookAtRH(glm::vec3{0.0f, 12.0f, 30.0f}, glm::vec3{0.0f, 0.0f, 0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+    mode(kPicture);
+    vars->set("render_instancing", false);
+    vars->commit();
+    const std::vector<MeshHandle_t> shapes{box(), box()};
+    const std::vector<MeshHandle_t> skins{skinnedBox(), skinnedBox()};
+    std::vector<MaterialId_t> looks;
+    for (int i = 0; i < 50; ++i) {
+        looks.push_back(material("lit", {1.0f, 0.02f * static_cast<float>(i), 0.5f, 1.0f}));
+    }
+    std::vector<glm::mat4> bones(64, glm::mat4{1.0f});
+    struct Case_t {
+        const char* name;
+        int moving;
+        bool skinned;
+    };
+    for (const Case_t& kind : {Case_t{"still", 0, false}, Case_t{"moving100", 100, false}, Case_t{"moving2000", 2000, false},
+                               Case_t{"skinned100", 100, true}}) {
+        SCOPED_TRACE(kind.name);
+        std::vector<DrawItem_t> items;
+        for (int i = 0; i < 2000; ++i) {
+            const glm::vec3 place{static_cast<float>(i % 50) - 25.0f, 0.0f, static_cast<float>(i / 50) - 20.0f};
+            const bool skinned = kind.skinned && i % 20 == 0;
+            items.push_back({.mesh = (skinned ? skins : shapes)[static_cast<size_t>(i % 2)], .material = looks[static_cast<size_t>(i % 50)],
+                             .transform = at(place), .bones = skinned ? std::span<const glm::mat4>{bones} : std::span<const glm::mat4>{},
+                             .motionId = static_cast<uint64_t>(i + 1)});
+        }
+        const auto move = [&](int step) {
+            bones[0] = at({0.0f, 0.01f * static_cast<float>(step), 0.0f});
+            for (int i = 0; i < kind.moving && !kind.skinned; ++i) {
+                items[static_cast<size_t>(i * (2000 / kind.moving))].transform[3][1] = 0.01f * static_cast<float>(step);
+            }
+        };
+        int step = 0;
+        warm(items);
+        move(++step);
+        draw(items);
+        vars->set("graphics_gpu_times", true);
+        vars->commit();
+        std::array<std::vector<float>, 2> times;
+        std::vector<float> cpu;
+        for (int i = 0; i < 30; ++i) {
+            move(++step);
+            draw(items);
+            for (const GpuPassTime_t& time : graphics->gpuTimes()) {
+                if (time.name == "render-motion" || time.name == "render-color") {
+                    times[time.name == "render-color" ? 1 : 0].push_back(time.upperBoundMs);
+                }
+            }
+        }
+        EXPECT_EQ(renderer->stats().motionDrawCalls, 1u + static_cast<uint32_t>(kind.moving));
+        RecordProperty(std::string{kind.name} + "Bytes", std::to_string(renderer->stats().motionBytes));
+        vars->clear("graphics_gpu_times", EVarSource::kUser);
+        vars->commit();
+        // The CPU side: whole frames with the effect and without what it wants.
+        for (const uint32_t id : {71u, 0u}) {
+            camera.historyId = id;
+            draw(items);
+            cpu.clear();
+            for (int i = 0; i < 30; ++i) {
+                move(++step);
+                const auto start = std::chrono::steady_clock::now();
+                draw(items);
+                cpu.push_back(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count());
+            }
+            std::ranges::sort(cpu);
+            RecordProperty(std::string{kind.name} + (id != 0 ? "CpuMsOn" : "CpuMsOff"), std::to_string(cpu[cpu.size() / 2]));
+        }
+        camera.historyId = 71;
+        for (size_t i = 0; i < 2; ++i) {
+            ASSERT_FALSE(times[i].empty());
+            std::ranges::sort(times[i]);
+            RecordProperty(std::string{kind.name} + (i == 0 ? "MotionMs" : "ColorMs"), std::to_string(times[i][times[i].size() / 2]));
+        }
+    }
+}
+
 // --- the sun's shadows in a post effect ---
 
 // A slanted sun over a ground with a floating box: the box centre (0, 2, 0) throws its shadow around x = 2.

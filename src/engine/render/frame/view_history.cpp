@@ -24,9 +24,9 @@ constexpr uint64_t kIdleFrames = 3;
 
 }  // namespace
 
-void CViewHistories::advance(float timeSeconds, float deltaSeconds) {
+bool CViewHistories::advance(float timeSeconds, float deltaSeconds) {
     if (timeSeconds == m_time) {
-        return;
+        return false;
     }
     m_time = timeSeconds;
     ++m_frame;
@@ -34,11 +34,17 @@ void CViewHistories::advance(float timeSeconds, float deltaSeconds) {
     for (ViewHistory_t& history : m_histories) {
         history.elapsed += deltaSeconds;
     }
+    return true;
 }
 
 const ViewHistory_t* CViewHistories::find(uint32_t id) const {
     const auto found = std::ranges::find(m_histories, id, &ViewHistory_t::id);
     return found != m_histories.end() ? &*found : nullptr;
+}
+
+bool CViewHistories::drawnThisFrame(uint32_t id) const {
+    const ViewHistory_t* history = find(id);
+    return history != nullptr && history->frame == m_frame;
 }
 
 void CViewHistories::store(ViewHistory_t history) {

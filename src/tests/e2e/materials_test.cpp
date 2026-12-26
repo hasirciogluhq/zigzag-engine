@@ -486,6 +486,29 @@ TEST_F(Materials, AFileGivesItsOwnSurfaceShaderAndInheritsOnlyTheOneThatFits) {
     EXPECT_EQ(own.fragmentEntry, "fragment_surface");
 }
 
+TEST_F(Materials, AFileGivesItsOwnMotionShaderAndInheritsOnlyTheOneThatFits) {
+    MaterialTemplateDesc_t base = materials->templateInfo(materials->findTemplate("lit")).desc;
+    base.name = "test_motion_base";
+    base.motion = {.shader = "test_motion", .vertexEntry = "vertex_motion"};
+    ASSERT_TRUE(materials->createTemplate(base).valid());
+    const std::filesystem::path folder = mountScratch() / "materials";
+    const auto motionOf = [&](const char* name, const std::string& passes) {
+        writeFile(folder / (std::string{name} + ".json"),
+                  R"({"name": "test_)" + std::string{name} + R"(", "base": "test_motion_base", "passes": {)" + passes + "}}");
+        const MaterialTemplateId_t id = materials->loadTemplate("materials/" + std::string{name} + ".json");
+        EXPECT_TRUE(pumpUntil([&] { return materials->templateInfo(id).state == EMaterialTemplateState::kReady; }))
+            << materials->templateInfo(id).error;
+        return materials->templateInfo(id).desc.motion;
+    };
+    EXPECT_EQ(motionOf("motion_inherited", "").shader, "test_motion");
+    EXPECT_EQ(motionOf("motion_other_color", R"("color": {"shader": "test_surface"})").shader, "");
+    EXPECT_EQ(motionOf("motion_cleared", R"("motion": null)").shader, "");
+    const MaterialShaderDesc_t own = motionOf("motion_own", R"("color": {"shader": "test_motion"},
+        "motion": {"shader": "test_motion", "vertex": "vertex_motion"})");
+    EXPECT_EQ(own.shader, "test_motion");
+    EXPECT_EQ(own.vertexEntry, "vertex_motion");
+}
+
 TEST_F(Materials, SceneDepthNeedsATransparentQueueAndAFreeTextureSlot) {
     MaterialTemplateDesc_t desc{.name = "test_scene_depth_rules"};
     desc.passes[0].shader = "test_scene_depth";

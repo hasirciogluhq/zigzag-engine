@@ -157,7 +157,7 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 - With `.imagesOnly = true` an effect has no pass of its own (`entry` is not used, `shader` only for pre-passes that name none). It runs only when an enabled effect after it reads one of its images, so switching the reader off switches the maker off.
 - The publisher off, its shader not ready or its pass skipped: the fallback, without a message. A publisher that runs after the reader, or a name that no registered effect publishes: the fallback, and `lastError()` and the log name the effect and the image once. `.optional = true` on a read says that nobody has to register a publisher, then only the wrong order is reported.
 - Several effects may publish the same name: the last one before the reader counts. This is how a game replaces the bloom of a tone mapping by its own.
-- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, the surface with `kSurface`, the reads, the kept images), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
+- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, the surface with `kSurface`, the motion with `kMotion`, the reads, the kept images), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
 - A picture-sized image costs memory for the whole `render`; publish the small one.
 
 The fixtures are `test_postfx_publish.hlsl` and `test_postfx_read.hlsl`.
@@ -246,7 +246,7 @@ With `.stage = EPostStage::kScene` an effect draws the picture at the size of `P
 
 ### What an effect needs from the renderer
 
-`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view and serves `kSurface`, and `kJitter` for views with a `historyId`. `kMotion` gets nothing yet, and no shader binding exists for its image.
+`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view and serves `kSurface`, and for views with a `historyId` also `kMotion` and `kJitter`.
 
 With `kSurface` every pass of the effect can read the surface under a pixel: world normal, roughness, reflectance.
 
@@ -274,6 +274,28 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 
 The fixture is `test_postfx_surface.hlsl`.
 
+With `kMotion` every pass of the effect can ask where the point under a pixel was one frame ago, whoever moved: the camera, the thing, its bones, the wind.
+
+```hlsl
+#include "postfx_common.hlsli"
+#include "postfx_motion.hlsli"
+
+float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
+    float2 previousUv = input.uv - sampleMotion(input.uv);  // where to read an image of the last frame
+    return postOutput(sampleInput(previousUv));
+}
+```
+
+- The value is uv now minus uv one frame ago, +x right and +y down, both without the jitter. It is 0 everywhere in a frame of the view without a last one (the first, a camera cut, a new size), and for a view without a `historyId`.
+- Outside of 0..1 `previousUv` was not on the last picture. Whether something else covered the point there, the effect finds out itself.
+- The image `postMotion` has the size of the scene picture, with point filtering. Half floats: a motion of 200 pixels is exact to about 0.06 pixels at a width of 1920, a smaller one better.
+- The sky is infinitely far away: it moves when the camera turns, not when it walks.
+- Transparent things, particles and text have the motion of what lies behind them. What a game must do for things that move: [rendering.md](rendering.md), "Motion pass".
+- A compute pass declares `POST_IMAGE(postMotion, n)`.
+- Who calls `render` without the renderer hands the image over as `PostRenderDesc_t::motion`; without one it is 0.
+
+The fixture is `test_postfx_motion.hlsl`.
+
 `IRenderer` also fills `previousView`, `previousProjection`, `jitter`, `previousJitter` and `deltaSeconds`. Shaders read the first four from `postfx_view.hlsli`: `postPreviousView`, `postPreviousProjection`, `postJitter` (`xy` this frame, `zw` the last one, in pixels of the scene picture). They hold the last frame only while `postHistoryValid()`. Both projections contain the jitter of their own frame. A pixel at `uv` whose surface stood still was, in a picture without jitter, at `uv - jitter / size` in this frame and at `previousUv - previousJitter / size` in the last one, where `previousUv` comes from the two previous matrices.
 
 ## Volumes
@@ -299,8 +321,7 @@ Global, axis-aligned box and sphere volumes belong to one stack (destroyed with 
 
 - **Auto exposure**: no built-in effect. A custom one can keep its image between frames, for views with a `historyId`.
 - **SSAO**: post-multiplying the finished image darkens direct light too; done properly it is an input to the ambient term of lighting / materials, and the surface pass gives it the normals. Left out instead of a half effect.
-- **Motion blur** and **TAA**: need a velocity buffer; the renderer provides none (TAA's previous frame and jittered projection exist).
-- **Custom effect input velocity**: same reason.
+- **Motion blur** and **TAA**: no built-in effect. A custom one has all it needs: `kMotion`, `kJitter` and kept images.
 - Volumes are axis-aligned (no rotated boxes) and per stack (a second camera adds its own).
 
 ## Tests

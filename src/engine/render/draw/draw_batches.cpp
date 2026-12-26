@@ -60,6 +60,25 @@ struct Entry_t {
            items[a.item].material == items[b.item].material;
 }
 
+void pushBones(IGraphics& graphics, std::span<const glm::mat4> bones, MaterialBoneBlock_t& block) {
+    block.bones.fill(glm::mat4{1.0f});
+    std::ranges::copy(bones, block.bones.begin());
+    graphics.setUniforms(EShaderStage::kVertex, kMaterialBoneSlot, block);
+}
+
+// The last frame of a single draw (vertex b3).
+void pushPrevious(const RecordContext_t& context, const FrameItem_t& item, const PreviousDraw_t& previous, bool skinned) {
+    MaterialMotionBlock_t& block = *context.motion;
+    block.previousModel = previous.transform != nullptr ? *previous.transform : item.transform;
+    if (skinned) {
+        const glm::mat4* bones = previous.transform != nullptr ? previous.bones : context.bones.data() + item.boneOffset;
+        block.previousBones.bones.fill(glm::mat4{1.0f});
+        std::copy_n(bones, item.boneCount, block.previousBones.bones.begin());
+    }
+    context.graphics->setUniformBytes(EShaderStage::kVertex, kMaterialMotionSlot,
+                                      std::as_bytes(std::span{&block, 1}).first(skinned ? sizeof(block) : kMaterialMotionBytes));
+}
+
 }  // namespace
 
 const PreparedMaterial_t* PreparedTable_t::find(MaterialId_t id) const {
@@ -98,6 +117,9 @@ BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t
             ++counts.notDrawn;
             continue;
         }
+        if (!input.previous.empty() && !material->ownMotion && input.previous[visible.item].transform == nullptr) {
+            continue;  // stands still
+        }
         if (!material->ready) {
             ++counts.fallbacks;
         }
@@ -134,6 +156,10 @@ BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t
                            .queue = entry.material->queue});
             for (size_t i = first; i < end; ++i) {
                 instances.push_back(input.items[entries[i].item].transform);
+            }
+            for (size_t i = first; i < end && !input.previous.empty(); ++i) {
+                const glm::mat4* previous = input.previous[entries[i].item].transform;
+                instances.push_back(previous != nullptr ? *previous : input.items[entries[i].item].transform);
             }
         } else {
             for (size_t i = first; i < end; ++i) {
@@ -190,12 +216,16 @@ void recordBatches(const RecordContext_t& context, std::span<const Batch_t> batc
             const uint32_t instanceCount = std::max(batch.instanceCount, 1u);
             if (batch.instanceCount > 0) {
                 graphics.bindVertexBuffer(1, context.instanceBuffer, batch.firstInstance * kInstanceStride);
+                if (context.motion != nullptr) {
+                    graphics.bindVertexBuffer(2, context.instanceBuffer, (batch.firstInstance + batch.instanceCount) * kInstanceStride);
+                }
             } else {
                 graphics.setUniforms(EShaderStage::kVertex, kMaterialObjectSlot, MaterialObjectBlock_t{.model = item.transform});
                 if (batch.skinned) {
-                    boneBlock.bones.fill(glm::mat4{1.0f});
-                    std::copy_n(context.bones.begin() + item.boneOffset, item.boneCount, boneBlock.bones.begin());
-                    graphics.setUniforms(EShaderStage::kVertex, kMaterialBoneSlot, boneBlock);
+                    pushBones(graphics, context.bones.subspan(item.boneOffset, item.boneCount), boneBlock);
+                }
+                if (context.motion != nullptr) {
+                    pushPrevious(context, item, context.previous[batch.item], batch.skinned);
                 }
             }
             graphics.drawIndexed(batch.mesh->indexCount, instanceCount, 0, 0);

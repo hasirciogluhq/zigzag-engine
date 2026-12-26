@@ -15,7 +15,9 @@ struct ViewHistory_t {
     glm::uvec2 outputSize{0};  // of the view's rectangle
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};  // as drawn: with the jitter
+    glm::mat4 steadyProjection{1.0f};  // without it
     glm::vec2 jitter{0.0f};
+    float time = 0.0f;      // FrameDesc_t::timeSeconds
     uint32_t frames = 0;    // drawn so far: the place in the jitter pattern
     uint64_t frame = 0;     // set by CViewHistories::store()
     float elapsed = 0.0f;   // seconds since then
@@ -24,10 +26,11 @@ struct ViewHistory_t {
 class CViewHistories {
 public:
     // Per endFrame(), before find(): forgets the views that were not drawn for more than 3 frames, as postfx.dll does with
-    // their kept images. The same time again is no new frame: a host may call endFrame() several times per frame.
-    void advance(float timeSeconds, float deltaSeconds);
+    // their kept images. The same time again is no new frame (false): a host may call endFrame() several times per frame.
+    bool advance(float timeSeconds, float deltaSeconds);
     // nullptr: a view without history. Valid until store().
     [[nodiscard]] const ViewHistory_t* find(uint32_t id) const;
+    [[nodiscard]] bool drawnThisFrame(uint32_t id) const;  // stored since the last new frame
     void store(ViewHistory_t history);  // of this frame, in place of the last one
     void clear() { m_histories.clear(); }
 

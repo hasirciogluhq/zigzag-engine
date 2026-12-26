@@ -4,6 +4,7 @@
 // vertex_main: mesh inputs (+ ZIGZAG_SKINNED / ZIGZAG_INSTANCED). vertex_fullscreen: passes without vertex input.
 // fragment_depth: depth and shadow passes.
 // fragment_surface: the surface pass, also of every material without a surface shader of its own.
+// vertex_motion: the motion pass of every material without a motion shader of its own. fragment_motion: of every material.
 #include "material_common.hlsli"
 
 struct FallbackOut_t {
@@ -25,6 +26,7 @@ struct FallbackIn_t {
 #endif
 };
 
+#ifndef ZIGZAG_PASS_MOTION
 FallbackOut_t vertex_main(FallbackIn_t input) {
     float3 position = input.position;
 #ifdef ZIGZAG_SKINNED
@@ -42,6 +44,18 @@ FallbackOut_t vertex_main(FallbackIn_t input) {
     output.position = mul(viewProjection, mul(m, float4(position, 1.0)));
     return output;
 }
+#else
+FallbackOut_t vertex_by_transform(MeshVertexIn_t input) {
+    float3 position;
+    float3 normal;
+    meshPositionNormal(input, position, normal);
+    FallbackOut_t output;
+    output.position = mul(viewProjection, mul(modelMatrix(input), float4(position, 1.0)));
+    return output;
+}
+
+ZIGZAG_MOTION_VERTEX(vertex_by_transform, MeshVertexIn_t, FallbackOut_t)
+#endif
 
 FallbackOut_t vertex_fullscreen(uint vertexId : SV_VertexID) {
     float2 p = float2(float((vertexId << 1) & 2u), float(vertexId & 2u));
@@ -80,5 +94,23 @@ float4 fragment_surface(FallbackOut_t input) : SV_Target0 {
     }
     // The camera is on the negative side of the perspective plane (there w = 0, and the plane says 1 = ...).
     return surfaceOutput(perspective ? -plane : plane, 1.0);
+}
+#endif
+
+#if defined(ZIGZAG_FRAGMENT) && defined(ZIGZAG_PASS_MOTION)
+#include "motion_common.hlsli"
+
+// The depth image of the view, finished (the renderer binds it).
+Texture2D<float4> drawnDepth : ZIGZAG_MATERIAL_TEXTURE(0);
+SamplerState drawnDepthSampler : ZIGZAG_MATERIAL_SAMPLER(0);
+
+// Only where the depth image holds this very surface. That leaves out what is hidden, the holes of alpha-tested materials, and
+// a mesh that its material put somewhere else than its transform says: there the motion of the camera stays.
+float4 fragment_motion(MotionOut_t input) : SV_Target0 {
+    float depth = drawnDepth.SampleLevel(drawnDepthSampler, input.position.xy * viewport.zw, 0.0).r;
+    // 0.2 % of the distance (1 - z is about near / distance), and the slope within a part of a pixel.
+    float tolerance = 1e-6 + 0.002 * saturate(1.0 - depth) + 0.1 * fwidth(input.position.z);
+    clip(tolerance - abs(input.position.z - depth));
+    return float4(motionOf(motionUv(input.now), input.previous), 0.0, 1.0);
 }
 #endif

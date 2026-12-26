@@ -45,7 +45,7 @@ class IVars;
 //   vertex    b0          view block                             the renderer (per view)  MaterialViewBlock_t
 //   vertex    b1          object block (per draw)                the renderer             MaterialObjectBlock_t
 //   vertex    b2          bones (ZIGZAG_SKINNED variant only)    the renderer             MaterialBoneBlock_t
-//   vertex    b3          reserved (renderer)
+//   vertex    b3          the last frame (ZIGZAG_PASS_MOTION only)       the renderer             MaterialMotionBlock_t
 //   fragment  b0          view block (same bytes as vertex b0)   the renderer             MaterialViewBlock_t
 //   fragment  b1          material parameters                    materials.dll (prepare)  (per template)
 //   fragment  b2 (3D)     lights: lighting.dll, see i_lighting.hpp; HLSL in assets/shaders/lighting.hlsli
@@ -79,7 +79,7 @@ class IVars;
 //   sky: no vertex input (bufferCount 0); a full-screen triangle from the vertex index: draw(3, 1, 0).
 //
 // Defines a material shader is compiled with (besides ZIGZAG_VERTEX / ZIGZAG_FRAGMENT from the compiler):
-//   ZIGZAG_PASS_COLOR / ZIGZAG_PASS_DEPTH / ZIGZAG_PASS_SHADOW / ZIGZAG_PASS_SURFACE   the pass kind
+//   ZIGZAG_PASS_COLOR / ZIGZAG_PASS_DEPTH / ZIGZAG_PASS_SHADOW / ZIGZAG_PASS_SURFACE / ZIGZAG_PASS_MOTION   the pass kind
 //   ZIGZAG_SKINNED, ZIGZAG_INSTANCED                             the variant flags
 //   ZIGZAG_ALPHA_TEST                                            the template's queue is kAlphaTest
 //   ZIGZAG_SCENE_DEPTH                                           state.sceneDepth, fragment stage of the colour pass
@@ -115,6 +115,7 @@ inline constexpr uint32_t kMaterialSceneDepthSlot = 7;      // fragment, only wi
 inline constexpr uint32_t kMaterialViewSlot = 0;           // vertex and fragment
 inline constexpr uint32_t kMaterialObjectSlot = 1;          // vertex
 inline constexpr uint32_t kMaterialBoneSlot = 2;            // vertex
+inline constexpr uint32_t kMaterialMotionSlot = 3;          // vertex, kMotion pass
 inline constexpr uint32_t kMaterialParameterSlot = 1;       // fragment
 inline constexpr uint32_t kMaterialLightSlot = 2;           // fragment
 inline constexpr uint32_t kMaterialMaxLights2D = 16;
@@ -140,6 +141,17 @@ struct MaterialBoneBlock_t {           // vertex b2, ZIGZAG_SKINNED: node world 
     std::array<glm::mat4, kMaterialMaxBones> bones{};
 };
 
+// vertex b3 in the kMotion pass. Without ZIGZAG_SKINNED the shader declares everything before `previousBones`, and only
+// kMaterialMotionBytes are pushed.
+struct MaterialMotionBlock_t {
+    glm::mat4 steadyViewProjection{1.0f};  // this frame without the jitter
+    glm::mat4 steadyInvViewProjection{1.0f};
+    MaterialViewBlock_t previousView;      // the last frame without the jitter, with its camera and time
+    glm::mat4 previousModel{1.0f};
+    MaterialBoneBlock_t previousBones;
+};
+inline constexpr uint32_t kMaterialMotionBytes = offsetof(MaterialMotionBlock_t, previousBones);
+
 struct MaterialLight2D_t {
     glm::vec4 positionRadius{0.0f};    // xy: position (world), z: height above the sprites, w: radius
     glm::vec4 colorIntensity{0.0f};    // rgb: colour * intensity (linear)
@@ -154,6 +166,7 @@ struct MaterialLight2DBlock_t {        // fragment b2 in 2D passes (render2d.dll
 static_assert(sizeof(MaterialViewBlock_t) == 176);
 static_assert(sizeof(MaterialObjectBlock_t) == 64);
 static_assert(sizeof(MaterialBoneBlock_t) == 8192);
+static_assert(kMaterialMotionBytes == 368 && sizeof(MaterialMotionBlock_t) == 368 + 8192);
 static_assert(sizeof(MaterialLight2DBlock_t) == 32 + kMaterialMaxLights2D * 32);
 
 // ---------------------------------------------------------------------------
@@ -173,9 +186,9 @@ enum class EMaterialTextureDefault : uint8_t {
 enum class EMaterialQueue : uint8_t { kBackground, kOpaque, kAlphaTest, kTransparent, kOverlay };
 
 // kSurface: normal, roughness and reflectance of the opaque and alpha-tested materials, for post effects
-// (MaterialTemplateDesc_t::surface).
-enum class EMaterialPass : uint8_t { kColor, kDepth, kShadow, kSurface };
-inline constexpr std::size_t kMaterialPassCount = 3;  // entries of MaterialTemplateDesc_t::passes: all but kSurface
+// (MaterialTemplateDesc_t::surface). kMotion: where the same materials were one frame ago (MaterialTemplateDesc_t::motion).
+enum class EMaterialPass : uint8_t { kColor, kDepth, kShadow, kSurface, kMotion };
+inline constexpr std::size_t kMaterialPassCount = 3;  // entries of MaterialTemplateDesc_t::passes: kColor, kDepth, kShadow
 
 // Shader features a draw needs; each combination is a shader variant (defines) with its own pipelines.
 enum class EMaterialVariant : uint8_t {
@@ -238,6 +251,12 @@ struct MaterialTemplateDesc_t {
     // roughness 1 and unknown reflectance; an alpha-tested material is then missing there (its holes are not known). The
     // log says so once per template.
     MaterialShaderDesc_t surface;
+    // The vertex shader of the kMotion pass, for a colour vertex shader that does more than put the mesh where its transform and
+    // bones say: it sways with the time, or gives the clip position a field of view of its own. The file of the colour pass with
+    // ZIGZAG_MOTION_VERTEX at its end (material_common.hlsli), .vertexEntry = "vertex_motion" and the same defines; fragmentEntry
+    // is not used. Then every draw of the material is in that pass. "": the engine uses the transform and the bones of
+    // draws with a DrawItem_t::motionId, and where that is not where the material drew, the motion of the camera stays.
+    MaterialShaderDesc_t motion;
 };
 
 enum class EMaterialTemplateState : uint8_t {
@@ -310,6 +329,7 @@ struct PreparedMaterial_t {
     EMaterialStatus status = EMaterialStatus::kInvalid;
     bool ready = false;  // status == kReady
     bool sceneDepth = false;  // the renderer binds its scene depth to fragment kMaterialSceneDepthSlot after `textures`
+    bool ownMotion = false;   // kMotion pass, ready: MaterialTemplateDesc_t::motion is set, so draws that stand still can move too
 };
 
 struct MaterialsDesc_t {

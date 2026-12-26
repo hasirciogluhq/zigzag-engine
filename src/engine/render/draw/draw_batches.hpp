@@ -29,6 +29,13 @@ struct FrameItem_t {
     uint8_t layer = 0;
     bool castShadow = true;
     bool fullscreen = false;
+    uint64_t motionId = 0;
+};
+
+// Where an item that moved itself was one frame ago. transform nullptr: where it is now.
+struct PreviousDraw_t {
+    const glm::mat4* transform = nullptr;
+    const glm::mat4* bones = nullptr;  // FrameItem_t::boneCount of them
 };
 
 // An item one view (or shadow view) shows, with the mesh it draws there.
@@ -72,6 +79,8 @@ struct BatchInput_t {
     std::array<const PreparedTable_t*, kDrawSlotCount> tables{};  // of the pass; nullptr: slot not prepared
     glm::vec3 eye{0.0f};
     bool instancing = true;
+    // Not empty (one per item): the motion pass. Only the items that moved and those whose material moves the vertices itself.
+    std::span<const PreviousDraw_t> previous;
 };
 
 struct BatchCounts_t {
@@ -82,7 +91,8 @@ struct BatchCounts_t {
 
 // Sorts the visible items of one view (or shadow view) by the materials' sort keys (transparent: back to front)
 // and turns runs of equal (pipeline, material, mesh drawn: the LOD's) into instanced batches when the material's
-// instanced variant is ready. Instance matrices are appended to `instances`.
+// instanced variant is ready. Instance matrices are appended to `instances`, in the motion pass followed by those of the
+// last frame.
 BatchCounts_t buildBatches(const BatchInput_t& input, std::span<const ViewItem_t> visibleItems, std::vector<Batch_t>& out,
                            std::vector<glm::mat4>& instances);
 
@@ -97,6 +107,9 @@ struct RecordContext_t {
     uint32_t* draws = nullptr;
     GpuTextureHandle_t sceneDepth;  // for materials that read it; invalid: they keep "very far"
     GpuSamplerHandle_t sceneDepthSampler;
+    // The motion pass: BatchInput_t::previous, and the block with its view part filled.
+    std::span<const PreviousDraw_t> previous;
+    MaterialMotionBlock_t* motion = nullptr;
 };
 
 // Records batches into the open render pass (view block already pushed).

@@ -68,6 +68,7 @@ LightingView_t CRenderSystem::lightingView(const View_t& view) const {
 // Views against their targets: the rectangle, the HDR size, the camera.
 void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
     m_views.clear();
+    m_storesDraws = false;
     float scale = 1.0f;
     if (m_vars != nullptr && m_vars->defined(kVarScale)) {
         scale = std::clamp(m_vars->getFloat(kVarScale), 0.25f, 2.0f);
@@ -116,6 +117,9 @@ void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
         const PostNeeds_t needs = m_postfx != nullptr ? m_postfx->needs(desc.postStack, view.eye) : PostNeeds_t{};
         view.wantsSurface = hasFlag(needs.flags, EPostNeed::kSurface);
         resolveHistory(view, needs);
+        const bool motion = hasFlag(needs.flags, EPostNeed::kMotion) && view.desc.historyId != 0;
+        view.wantsMotion = motion && view.historyValid;
+        m_storesDraws = m_storesDraws || motion;
         m_views.push_back(std::move(view));
     }
 }
@@ -134,7 +138,7 @@ void CRenderSystem::resolveHistory(View_t& view, const PostNeeds_t& needs) {
     view.projection = view.desc.projection;
     view.deltaSeconds = last != nullptr && last->elapsed > 0.0f ? last->elapsed : m_frame.deltaSeconds;
     view.now = {.id = id, .size = {view.hdrWidth, view.hdrHeight}, .outputSize = {view.rect.width, view.rect.height}, .view = view.desc.view,
-                .frames = last != nullptr ? last->frames + 1 : 0};
+                .steadyProjection = view.desc.projection, .time = m_frame.timeSeconds, .frames = last != nullptr ? last->frames + 1 : 0};
     if (id != 0 && hasFlag(needs.flags, EPostNeed::kJitter)) {
         view.now.jitter = jitterOffset(view.now.frames, needs.jitterSamples);
         view.projection = jitterProjection(view.desc.projection, view.now.jitter, view.now.size);
@@ -142,6 +146,20 @@ void CRenderSystem::resolveHistory(View_t& view, const PostNeeds_t& needs) {
     view.now.projection = view.projection;
     view.historyValid = last != nullptr && !view.desc.cameraCut && last->size == view.now.size && last->outputSize == view.now.outputSize;
     view.last = view.historyValid ? *last : view.now;
+}
+
+// Where the items were one frame ago. Without a view that wants to know, nothing is stored.
+void CRenderSystem::storeDraws() {
+    m_previous.clear();
+    if (!m_storesDraws) {
+        return;
+    }
+    ZIGZAG_PROFILE_SCOPE("render draw history");
+    if (const std::optional<uint64_t> shared = m_drawHistory.store(m_items, m_bones, m_previous); shared && !m_sharedMotionReported) {
+        m_sharedMotionReported = true;
+        fail(std::format("submit: two draws of one frame have motionId {}: only the first moves in the motion image", *shared));
+    }
+    m_stats.motionBytes = m_drawHistory.bytes();
 }
 
 // Every view's lights and shadow views. The last view prepared is the first one drawn; the others are prepared
@@ -373,6 +391,14 @@ void CRenderSystem::buildViewBatches() {
         if (view.wantsSurface) {
             input.tables = tablesOf(EPassKind::kSurface);
             std::ignore = buildBatches(input, itemsOf(index), view.surface, m_instances);
+        }
+
+        view.motion.clear();
+        if (view.wantsMotion) {
+            input.tables = tablesOf(EPassKind::kMotion);
+            input.previous = m_previous;
+            std::ignore = buildBatches(input, itemsOf(index), view.motion, m_instances);
+            input.previous = {};
         }
 
         input.tables = tablesOf(EPassKind::kShadow);

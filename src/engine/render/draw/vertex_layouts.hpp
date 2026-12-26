@@ -26,8 +26,9 @@ static_assert(sizeof(TextVertex_t) == 48);
 inline constexpr uint32_t kInstanceStride = 64;  // one mat4 per instance (vertex buffer slot 1, locations 8..11)
 
 // Mesh layouts as the material slot convention lists them (i_materials.hpp). Buffer 0 per vertex; instanced adds
-// buffer 1 per instance with the model matrix columns at locations 8..11.
-[[nodiscard]] inline GpuVertexLayout_t meshVertexLayout(EVertexLayout layout, bool instanced) {
+// buffer 1 per instance with the model matrix columns at locations 8..11, the motion pass buffer 2 with those of the last frame at
+// 12..15.
+[[nodiscard]] inline GpuVertexLayout_t meshVertexLayout(EVertexLayout layout, bool instanced, bool motion = false) {
     using enum EGpuVertexFormat;
     GpuVertexLayout_t result{.bufferCount = 1, .attributeCount = 3};
     result.buffers[0] = {.stride = vertexStride(layout)};
@@ -40,10 +41,13 @@ inline constexpr uint32_t kInstanceStride = 64;  // one mat4 per instance (verte
         result.attributeCount = 5;
     }
     if (instanced) {
-        result.bufferCount = 2;
-        result.buffers[1] = {.stride = kInstanceStride, .perInstance = true};
-        for (uint32_t column = 0; column < 4; ++column) {
-            result.attributes[result.attributeCount++] = {.location = 8 + column, .buffer = 1, .format = kFloat4, .offset = column * 16};
+        result.bufferCount = motion ? 3 : 2;
+        for (uint32_t buffer = 1; buffer < result.bufferCount; ++buffer) {
+            result.buffers[buffer] = {.stride = kInstanceStride, .perInstance = true};
+            for (uint32_t column = 0; column < 4; ++column) {
+                result.attributes[result.attributeCount++] = {.location = 4 + 4 * buffer + column, .buffer = buffer, .format = kFloat4,
+                                                              .offset = column * 16};
+            }
         }
     }
     return result;

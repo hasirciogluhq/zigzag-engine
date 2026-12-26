@@ -2,6 +2,7 @@
 // src/engine/interface/i_materials.hpp; keep both in step (float4 / float4x4 only, no padding).
 //
 //   vertex   b0 view (renderer)    b1 object (renderer)    b2 bones (renderer, ZIGZAG_SKINNED)
+//            b3 the last frame (renderer, ZIGZAG_PASS_MOTION)
 //   fragment b0 view (renderer)    b1 material parameters (materials.dll, declared by each shader file)
 //            b2 lights (3D: lighting.hlsli, 2D: material_light2d.hlsli)
 //            t0..t7 material textures (ZIGZAG_SCENE_DEPTH: t7 is the scene depth), t8.. lighting.dll
@@ -16,6 +17,40 @@
 #define ZIGZAG_VIEW_REGISTER register(b0, space3)
 #endif
 
+#if defined(ZIGZAG_VERTEX) && defined(ZIGZAG_PASS_MOTION)
+// The motion pass (docs/materials.md, "The motion shader") runs the material's vertex shader for this frame and for the last one.
+// So everything that differs between them, the time in cameraPosition.w too, is a variable here that ZIGZAG_MOTION_VERTEX fills
+// before each run. A shader that reads the names below needs no change for it.
+cbuffer ViewUniforms_t : ZIGZAG_VIEW_REGISTER {
+    float4x4 drawnViewProjection;
+    float4x4 drawnInvViewProjection;
+    float4 drawnCameraPosition;
+    float4 drawnFog;
+    float4 drawnViewport;
+};
+
+// vertex b3: MaterialMotionBlock_t
+cbuffer MotionUniforms_t : register(b3, space1) {
+    float4x4 steadyViewProjection;  // this frame without the jitter
+    float4x4 steadyInvViewProjection;
+    float4x4 previousViewProjection;  // the last frame, without the jitter
+    float4x4 previousInvViewProjection;
+    float4 previousCameraPosition;
+    float4 previousFog;
+    float4 previousViewport;
+    float4x4 previousModel;
+#ifdef ZIGZAG_SKINNED
+    float4x4 previousBones[ZIGZAG_MATERIAL_MAX_BONES];
+#endif
+};
+
+static float4x4 viewProjection;
+static float4x4 invViewProjection;
+static float4 cameraPosition;
+static float4 fog;
+static float4 viewport;
+static bool lastFrame;  // this run is for the last frame
+#else
 // vertex b0 + fragment b0: MaterialViewBlock_t
 cbuffer ViewUniforms_t : ZIGZAG_VIEW_REGISTER {
     float4x4 viewProjection;
@@ -24,6 +59,7 @@ cbuffer ViewUniforms_t : ZIGZAG_VIEW_REGISTER {
     float4 fog;             // rgb: fog colour (linear), a: density
     float4 viewport;        // xy: size in pixels, zw: 1 / size
 };
+#endif
 
 // Material registers: fragment b1, textures t<n> / s<n> in space2.
 #define ZIGZAG_MATERIAL_REGISTER register(b1, space3)
@@ -62,15 +98,38 @@ float4 surfaceOutput(float3 normal, float roughness) {
 #ifndef ZIGZAG_INSTANCED
 // vertex b1: MaterialObjectBlock_t
 cbuffer ObjectUniforms_t : register(b1, space1) {
+#ifdef ZIGZAG_PASS_MOTION
+    float4x4 drawnModel;
+#else
     float4x4 model;
+#endif
 };
+#ifdef ZIGZAG_PASS_MOTION
+static float4x4 model;
+#endif
 #endif
 
 #ifdef ZIGZAG_SKINNED
 // vertex b2: MaterialBoneBlock_t (node world * inverse bind)
 cbuffer BoneUniforms_t : register(b2, space1) {
+#ifdef ZIGZAG_PASS_MOTION
+    float4x4 drawnBones[ZIGZAG_MATERIAL_MAX_BONES];  // no `bones` here: a shader that reads it would miss the last frame
+#else
     float4x4 bones[ZIGZAG_MATERIAL_MAX_BONES];
+#endif
 };
+
+// The matrix of a joint. A shader with ZIGZAG_MOTION_VERTEX must use it in place of bones[joint].
+float4x4 boneMatrix(uint joint) {
+#ifdef ZIGZAG_PASS_MOTION
+    if (lastFrame) {
+        return previousBones[joint];
+    }
+    return drawnBones[joint];
+#else
+    return bones[joint];
+#endif
+}
 #endif
 
 // Mesh inputs (kPosNormalUv, + skin, + per-instance model matrix).
@@ -87,11 +146,22 @@ struct MeshVertexIn_t {
     [[vk::location(9)]] float4 model1 : TEXCOORD9;
     [[vk::location(10)]] float4 model2 : TEXCOORD10;
     [[vk::location(11)]] float4 model3 : TEXCOORD11;
+#ifdef ZIGZAG_PASS_MOTION
+    [[vk::location(12)]] float4 previousModel0 : TEXCOORD12;
+    [[vk::location(13)]] float4 previousModel1 : TEXCOORD13;
+    [[vk::location(14)]] float4 previousModel2 : TEXCOORD14;
+    [[vk::location(15)]] float4 previousModel3 : TEXCOORD15;
+#endif
 #endif
 };
 
 float4x4 modelMatrix(MeshVertexIn_t input) {
 #ifdef ZIGZAG_INSTANCED
+#ifdef ZIGZAG_PASS_MOTION
+    if (lastFrame) {
+        return transpose(float4x4(input.previousModel0, input.previousModel1, input.previousModel2, input.previousModel3));
+    }
+#endif
     // The four inputs are columns; HLSL's float4x4(a, b, c, d) takes rows.
     return transpose(float4x4(input.model0, input.model1, input.model2, input.model3));
 #else
@@ -104,8 +174,8 @@ float4x4 modelMatrix(MeshVertexIn_t input) {
 void meshPositionNormal(MeshVertexIn_t input, out float3 position, out float3 normal) {
 #ifdef ZIGZAG_SKINNED
     uint4 j = uint4(input.joints * 255.0 + 0.5);
-    float4x4 skin = bones[j.x] * input.weights.x + bones[j.y] * input.weights.y + bones[j.z] * input.weights.z +
-                    bones[j.w] * input.weights.w;
+    float4x4 skin = boneMatrix(j.x) * input.weights.x + boneMatrix(j.y) * input.weights.y + boneMatrix(j.z) * input.weights.z +
+                    boneMatrix(j.w) * input.weights.w;
     position = mul(skin, float4(input.position, 1.0)).xyz;
     normal = mul(skin, float4(input.normal, 0.0)).xyz;
 #else
@@ -144,6 +214,60 @@ MeshOut_t meshVertex(MeshVertexIn_t input) {
     output.uv = input.uv;
     return output;
 }
+#endif
+
+// What the motion pass hands its fragment shader (material_fallback.hlsl). Both positions are clip positions without the jitter.
+struct MotionOut_t {
+    float4 position : SV_Position;
+    [[vk::location(0)]] float4 now : TEXCOORD0;
+    [[vk::location(1)]] float4 previous : TEXCOORD1;
+};
+
+// ZIGZAG_MOTION_VERTEX(function, In_t, Out_t) at the end of a material shader makes the entry vertex_motion for
+// MaterialTemplateDesc_t::motion: Out_t function(In_t), the vertex shader of the colour pass, run for this frame and for the last
+// one. Out_t has its clip position in the member `position`.
+#if defined(ZIGZAG_VERTEX) && defined(ZIGZAG_PASS_MOTION)
+void useThisFrame() {
+    viewProjection = drawnViewProjection;
+    invViewProjection = drawnInvViewProjection;
+    cameraPosition = drawnCameraPosition;
+    fog = drawnFog;
+    viewport = drawnViewport;
+#ifndef ZIGZAG_INSTANCED
+    model = drawnModel;
+#endif
+    lastFrame = false;
+}
+
+void useLastFrame() {
+    viewProjection = previousViewProjection;
+    invViewProjection = previousInvViewProjection;
+    cameraPosition = previousCameraPosition;
+    fog = previousFog;
+    viewport = previousViewport;
+#ifndef ZIGZAG_INSTANCED
+    model = previousModel;
+#endif
+    lastFrame = true;
+}
+
+#define ZIGZAG_MOTION_VERTEX(function, In_t, Out_t)  \
+    MotionOut_t vertex_motion(In_t input) {          \
+        MotionOut_t result;                          \
+        useThisFrame();                              \
+        Out_t drawn = function(input);               \
+        result.position = drawn.position;            \
+        viewProjection = steadyViewProjection;       \
+        invViewProjection = steadyInvViewProjection; \
+        Out_t steady = function(input);              \
+        result.now = steady.position;                \
+        useLastFrame();                              \
+        Out_t before = function(input);              \
+        result.previous = before.position;           \
+        return result;                               \
+    }
+#else
+#define ZIGZAG_MOTION_VERTEX(function, In_t, Out_t)
 #endif
 
 // Only for templates with MaterialRenderState_t::sceneDepth (transparent and overlay queues): the depth of the opaque

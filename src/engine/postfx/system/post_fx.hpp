@@ -184,7 +184,7 @@ struct PostPass_t {
     const char* name = "postfx";
     bool sunShadow = false;     // bind postfx_sun.hlsli's block and atlas
     bool viewMatrices = false;  // bind postfx_view.hlsli's block
-    // t7 on: postfx_passes.hlsli, postfx_surface.hlsli, postfx_inputs.hlsli (reads, kept images)
+    // t7 on: postfx_passes.hlsli, postfx_surface.hlsli, postfx_motion.hlsli, postfx_inputs.hlsli (reads, kept images)
     std::span<const PostImage_t> images;
     bool historyValid = false;            // of the kept images
     std::span<const std::byte> block;     // b1 in place of `params` (PostPassDesc_t::setup)
@@ -279,7 +279,8 @@ private:
                    const PostImage_t& target);
     void runPasses(uint32_t index, std::span<const PostSetting_t* const> later, PostPass_t last);
     [[nodiscard]] std::vector<PostImage_t> readImages(const PostEffect_t& effect) const;
-    [[nodiscard]] PostImage_t surfaceImage() const;
+    // An image of the renderer with one texel per pixel of the scene, or `missing` (1x1) when the render() has none.
+    [[nodiscard]] PostImage_t sceneImage(GpuTextureHandle_t image, GpuTextureHandle_t missing) const;
     void publish(std::string_view name, const PostImage_t& image);
     [[nodiscard]] uint32_t setupPass(const PostEffect_t& effect, const PostPassDesc_t& desc, const PostPass_t& pass,
                                      glm::uvec2 size, std::span<std::byte> block);

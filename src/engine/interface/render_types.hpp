@@ -100,8 +100,8 @@ struct RenderStats_t {
     uint32_t lodDraws = 0;         // items drawn in colour passes with a LOD above 0
     uint32_t fallbacks = 0;        // colour-pass items drawn with a fallback or error material
     uint32_t notDrawn = 0;         // colour-pass items without a pipeline (stale material, skipped, not ready)
-    uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, surface, colour, text, lines)
-    uint32_t triangles = 0;        // of the colour, shadow and surface passes
+    uint32_t drawCalls = 0;        // every GPU draw of the renderer (shadow, surface, colour, motion, text, lines)
+    uint32_t triangles = 0;        // of the colour, shadow, surface and motion passes
     uint32_t shadowViews = 0;
     uint32_t shadowDrawCalls = 0;
     uint32_t debugLines = 0;
@@ -109,6 +109,8 @@ struct RenderStats_t {
     uint32_t passes = 0;           // render passes the renderer began (postfx's not counted)
     uint32_t meshes = 0;
     uint32_t surfaceDrawCalls = 0;  // in the surface passes, for effects with EPostNeed::kSurface
+    uint32_t motionDrawCalls = 0;   // in the motion passes, for effects with EPostNeed::kMotion: 1 per view, and what moved
+    std::size_t motionBytes = 0;    // main memory that holds the transforms and bones of two frames for them
 };
 
 // ---------------------------------------------------------------------------
@@ -194,7 +196,7 @@ struct ViewDesc_t {
     // The camera's own number, the same every frame and used by one view per frame (a second one gets no history, see
     // lastError()). With it post effects find their images and the matrices of the last frame, and an effect with
     // EPostNeed::kJitter moves the drawn picture by less than a pixel. `projection` stays the camera without that.
-    // 0: no history, no jitter.
+    // 0: no history, no jitter, no motion.
     uint32_t historyId = 0;
     // The camera jumped (respawn, teleport, another player's eyes): nothing of the last frame is used in this one.
     bool cameraCut = false;
@@ -220,6 +222,11 @@ struct DrawItem_t {
     // A full-screen triangle without a mesh (draw(3, 1, 0)), for materials like the built-in sky. Never culled,
     // never in shadow passes.
     bool fullscreen = false;
+    // For post effects that want the motion of each pixel: the same number every frame for the same drawn thing, one draw per
+    // number. A thing that moves, turns or bends needs one, or it gets the motion of the ground behind it. It has no motion in
+    // the first frame of its number, after a frame without it, and with another mesh: so a thing that jumps (respawn, teleport)
+    // leaves the number out for one frame or takes a new one. 0: it stands still in the world.
+    uint64_t motionId = 0;
 };
 
 // ---------------------------------------------------------------------------

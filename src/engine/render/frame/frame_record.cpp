@@ -5,6 +5,7 @@
 #include "engine/interface/i_profiler.hpp"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 #include <glm/matrix.hpp>
@@ -99,6 +100,52 @@ GpuTextureHandle_t CRenderSystem::recordSurface(View_t& view, const MaterialView
     return surface;
 }
 
+// After the colour pass: what the camera did to every pixel of the depth image, then the draws that moved themselves over it. Their
+// shader compares the depth, so the pass has no depth target and draws only what moved.
+GpuTextureHandle_t CRenderSystem::recordMotion(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth) {
+    if (!view.wantsMotion || !m_cameraMotion.ready(*m_graphics, *m_shaders, m_lastError)) {
+        return {};
+    }
+    ZIGZAG_PROFILE_SCOPE("render motion pass");
+    IGraphics& graphics = *m_graphics;
+    const GpuTextureHandle_t motion = m_targets.acquire(graphics, ETargetUse::kMotion, view.hdrWidth, view.hdrHeight, kMotionFormat);
+    if (!motion.valid()) {
+        fail(std::string{"could not create the view's motion image: "} + graphics.lastError());
+        return {};
+    }
+    GpuRenderPassDesc_t pass{.colorCount = 1, .debugName = "render-motion"};
+    pass.colors[0] = {.texture = motion, .load = EGpuLoadOp::kDontCare, .store = EGpuStoreOp::kStore};
+    graphics.beginRenderPass(pass);
+    ++m_stats.passes;
+    m_cameraMotion.draw(graphics, depth, view.now, view.last);
+    ++m_stats.drawCalls;
+    ++m_stats.motionDrawCalls;
+
+    const glm::mat4 steady = view.now.steadyProjection * view.now.view;
+    MaterialMotionBlock_t previous{.steadyViewProjection = steady,
+                                   .steadyInvViewProjection = glm::inverse(steady),
+                                   .previousView = viewBlock(view.last.steadyProjection * view.last.view,
+                                                             glm::vec3{glm::inverse(view.last.view)[3]}, view.last.time, nullptr,
+                                                             view.hdrWidth, view.hdrHeight)};
+    previous.previousView.fog = block.fog;
+    graphics.setUniforms(EShaderStage::kVertex, kMaterialViewSlot, block);
+    graphics.setUniforms(EShaderStage::kFragment, kMaterialViewSlot, block);
+    graphics.setUniformBytes(EShaderStage::kVertex, kMaterialMotionSlot, std::as_bytes(std::span{&previous, 1}).first(kMaterialMotionBytes));
+    const std::array depthBinding{LightingBinding_t{.kind = ELightingBinding::kTexture, .texture = depth, .sampler = m_cameraMotion.sampler()}};
+    recordBatches({.graphics = m_graphics,
+                   .items = m_items,
+                   .bones = m_bones,
+                   .instanceBuffer = m_instanceBuffer.buffer(),
+                   .lighting = depthBinding,  // nothing of lighting's: the one texture of fragment_motion
+                   .stats = &m_stats,
+                   .draws = &m_stats.motionDrawCalls,
+                   .previous = m_previous,
+                   .motion = &previous},
+                  view.motion);
+    graphics.endRenderPass();
+    return motion;
+}
+
 void CRenderSystem::recordView(View_t& view, size_t index) {
     ZIGZAG_PROFILE_SCOPE("render view");
     IGraphics& graphics = *m_graphics;
@@ -164,7 +211,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     recordBatches(context, std::span{overlay, view.color.end()});
     graphics.endRenderPass();
 
-    resolveOutput(view, hdr, depth, surface);
+    resolveOutput(view, hdr, depth, surface, recordMotion(view, block, depth));
     if (view.desc.historyId != 0) {
         m_histories.store(view.now);
     }
@@ -172,7 +219,8 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
 
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
 // its target); without postfx the HDR image is blitted there as it is.
-void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface) {
+void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface,
+                                  GpuTextureHandle_t motion) {
     ZIGZAG_PROFILE_SCOPE("render post effects");
     IGraphics& graphics = *m_graphics;
     if (m_postfx == nullptr) {
@@ -189,6 +237,7 @@ void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextu
                           .view = view.desc.view,
                           .projection = view.projection,
                           .surface = surface,
+                          .motion = motion,
                           .previousView = view.last.view,
                           .previousProjection = view.last.projection,
                           .jitter = view.now.jitter,
@@ -235,9 +284,14 @@ void CRenderSystem::endFrame() {
         began = frame.has_value();
     }
 
-    m_histories.advance(m_frame.timeSeconds, m_frame.deltaSeconds);
+    // The same time again is a new frame when a view is drawn again: the game is paused, but the camera may move.
+    const bool newTime = m_histories.advance(m_frame.timeSeconds, m_frame.deltaSeconds);
+    if (newTime || std::ranges::any_of(m_viewDescs, [this](const ViewDesc_t& view) { return m_histories.drawnThisFrame(view.historyId); })) {
+        m_drawHistory.beginFrame();
+    }
     resolveViews(frame);
     if (!m_views.empty()) {
+        storeDraws();
         prepareLighting();
         cullViews();
         selectViewItems();
@@ -245,6 +299,10 @@ void CRenderSystem::endFrame() {
         if (std::ranges::any_of(m_views, &View_t::wantsSurface)) {
             ensureSurfacePasses();
             prepareMaterials(EPassKind::kSurface);
+        }
+        if (std::ranges::any_of(m_views, &View_t::wantsMotion)) {
+            ensureMotionPasses();
+            prepareMaterials(EPassKind::kMotion);
         }
         const auto withShadows = std::ranges::find_if(m_views, [](const View_t& view) { return !view.lighting.shadowViews.empty(); });
         if (withShadows != m_views.end()) {

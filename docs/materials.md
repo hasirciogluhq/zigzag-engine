@@ -6,7 +6,7 @@ It is handed `IGraphics` (initialized), `IShaders` and optionally `IVars`; files
 
 ## Words
 
-- **Template:** a shader per pass (colour, depth, shadow, surface) + typed parameters with defaults + textures with defaults + render state (blend, depth test / write / compare, cull, queue, cast shadow).
+- **Template:** a shader per pass (colour, depth, shadow, surface, motion) + typed parameters with defaults + textures with defaults + render state (blend, depth test / write / compare, cull, queue, cast shadow).
 - **Instance** (`MaterialId_t`, index + generation): `create(template)`, then `setFloat / setVec / setColor / setInt / setBool / setTexture / reset` by name. Instances of one template share the template's pipelines; only the parameter block and texture set differ. A destroyed id never resolves again.
 - **Pass** (`MaterialPassId_t`): registered once by a renderer with `registerPass({kind, vertex layout, target formats, depth bias})`. Pipelines are cached per (template, pass, variant).
 - **Variant:** `EMaterialVariant::kSkinned` / `kInstanced`, compiled as the defines `ZIGZAG_SKINNED` / `ZIGZAG_INSTANCED`.
@@ -35,7 +35,7 @@ The host calls `materials->pump()` once per frame after `shaders->pump()` (hot r
 | `kReady` | the material's own pipeline | its own |
 | `kFallback` | its shader is still compiling or its file still loading | flat grey stand-in |
 | `kError` | shader, file or pipeline failed; reason in `lastError(material)` | magenta stand-in |
-| `kSkipped` | does not draw in this pass (no shader for it, transparent in depth / shadow / surface, `castShadow` false in shadow, alpha tested without a shader for the surface pass) | invalid |
+| `kSkipped` | does not draw in this pass (no shader for it, transparent in depth / shadow / surface / motion, `castShadow` false in shadow, alpha tested without a shader for the surface pass) | invalid |
 | `kInvalid` | stale id or pass | invalid |
 
 The stand-ins themselves compile too (requested at `initialize`); until they are ready their pipeline is invalid as well.
@@ -49,13 +49,14 @@ Fixed; the full table is at the top of `i_materials.hpp`. In short:
 | vertex + fragment | b0 | view block `MaterialViewBlock_t` (view-projection, inverse, camera + time, fog, viewport) | renderer, every pass |
 | vertex | b1 | object block `MaterialObjectBlock_t` (model) | renderer, per draw |
 | vertex | b2 | bones `MaterialBoneBlock_t` (skinned variant) | renderer |
+| vertex | b3 | the last frame `MaterialMotionBlock_t` (motion pass) | renderer |
 | fragment | b1 | material parameters | materials (`prepare`) |
 | fragment | b2 | 3D: lights (`lighting.hlsli`, `i_lighting.hpp`); 2D: `MaterialLight2DBlock_t` | lighting / render2d |
 | fragment | t0..t7 | material textures in template order | materials (`prepare`, holes filled with white) |
 | fragment | t7, only with `state.sceneDepth` | linear view depth of the opaque scene (below) | renderer |
 | fragment | t8..t15, storage buffers | shadow atlas, light lists | lighting |
 
-Vertex inputs: mesh templates read location 0 position, 1 normal, 2 uv (+ 3 joints, 4 weights skinned; + 8..11 model columns instanced); sprite templates 0 position, 1 uv, 2 colour; `sky` has no input (`draw(3, 1, 0)`). The stand-ins read location 0 and the object block, so a 2D pass pushes an identity object block once.
+Vertex inputs: mesh templates read location 0 position, 1 normal, 2 uv (+ 3 joints, 4 weights skinned; + 8..11 model columns instanced, + 12..15 those of the last frame in the motion pass); sprite templates 0 position, 1 uv, 2 colour; `sky` has no input (`draw(3, 1, 0)`). The stand-ins read location 0 and the object block, so a 2D pass pushes an identity object block once.
 
 ## Built-in templates
 
@@ -91,7 +92,7 @@ Colours (`kColor`) are entered as sRGB and packed linear (rgb^2.2). A parameter 
 }
 ```
 
-Every field is optional except that the result needs a colour pass shader (from `passes` or from `base`). `name` defaults to the file path. Types: `float vec2 vec3 vec4 color int bool`; texture defaults: `white black flat_normal`; blends: `none alpha premultiplied additive multiply`; queues: `background opaque alpha_test transparent overlay`; culls: `none back front`; a pass set to `null` is not drawn. `passes` also takes `"surface"` (below): `null` means the engine's fallback, and a file with another colour shader than its base does not inherit the base's.
+Every field is optional except that the result needs a colour pass shader (from `passes` or from `base`). `name` defaults to the file path. Types: `float vec2 vec3 vec4 color int bool`; texture defaults: `white black flat_normal`; blends: `none alpha premultiplied additive multiply`; queues: `background opaque alpha_test transparent overlay`; culls: `none back front`; a pass set to `null` is not drawn. `passes` also takes `"surface"` (below): `null` means the engine's fallback, and a file with another colour shader than its base does not inherit the base's. `"motion": { "shader": "leaves", "vertex": "vertex_motion" }` follows the same rules ("The motion shader").
 
 ## Variables
 
@@ -154,6 +155,40 @@ float4 fragment_surface(MeshOut_t input) : SV_Target0 {
 
 Fixture: `assets/shaders/test_surface.hlsl`.
 
+### The motion shader (where the vertices were one frame ago)
+
+Post effects with `EPostNeed::kMotion` read how far each pixel moved. The renderer works that out from the depth for what stands still, and from the transform and the bones of the last frame for draws with a `DrawItem_t::motionId` ([rendering.md](rendering.md), "Motion pass"). A material needs nothing for that, as long as its vertex shader puts the mesh where the transform and the bones say. One that does more (leaves in the wind, a weapon with a field of view of its own) adds one line at the end of its file:
+
+```hlsl
+#include "material_common.hlsli"
+
+LeafOut_t vertex_main(MeshVertexIn_t input) {
+    float3 world = mul(modelMatrix(input), float4(input.position, 1.0)).xyz;
+    world.x += sin(cameraPosition.w + world.z) * 0.1;
+    LeafOut_t output;
+    output.position = mul(viewProjection, float4(world, 1.0));
+    return output;
+}
+
+ZIGZAG_MOTION_VERTEX(vertex_main, MeshVertexIn_t, LeafOut_t)  // makes the entry vertex_motion
+```
+
+```cpp
+desc.passes[0].shader = "leaves";
+desc.motion = {.shader = "leaves", .vertexEntry = "vertex_motion"};  // same defines as the colour pass
+```
+
+- The macro runs the function for this frame and for the last one. In the second run `viewProjection`, `cameraPosition` with the time in `w`, `modelMatrix(input)`, `model` and `boneMatrix(joint)` have the values of the last frame. The rest of the shader stays as it is.
+- The output struct has its clip position in the member `position`.
+- The pass defines `ZIGZAG_PASS_MOTION`, not `ZIGZAG_PASS_COLOR`: a vertex shader inside `#ifdef ZIGZAG_PASS_COLOR` needs `#if defined(ZIGZAG_PASS_COLOR) || defined(ZIGZAG_PASS_MOTION)`.
+- Bones are read with `boneMatrix(joint)`. `bones[joint]` does not compile in the motion pass, because it would miss the last frame.
+- The parameters of a material and the content of its textures are not kept: a vertex shader has neither. The values of the last frame are only those of the list above, so what else changes the shape must come from them.
+- With `motion` set, every visible draw of the material is drawn in the pass, whether it moved or not.
+- **Without `motion`** a vertex shader that moves the mesh somewhere else gets the motion of the camera there: the engine compares its own position with the depth and draws only where they agree. The log names each template with a shader of its own once.
+- The fragment shader is always the engine's. Holes of alpha-tested materials need nothing.
+
+Fixture: `assets/shaders/test_motion.hlsl`.
+
 ## Tests
 
-`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description, scene depth from a file (and "very far" without a renderer), the queue and slot rules of scene depth, which surface shader a file gets. The surface pass itself: `Surface.*` in `window_test.cpp`.
+`src/tests/e2e/materials_test.cpp` (skipped without a GPU): a parameter and a texture reach the shader (pixel read-back), instances share a pipeline with their own blocks, sort keys group by pipeline, compiling / loading gives the fallback then the real look, a broken shader (`assets/shaders/test_broken_material.hlsl` via `assets/materials/test_broken.json`) and a broken file give the error material, hot reload of a material file changes the pixel, stale ids are ignored, skinned and plain variants get different pipelines, template state reaches the pipeline description, scene depth from a file (and "very far" without a renderer), the queue and slot rules of scene depth, which surface and motion shader a file gets. The passes themselves: `Surface.*` and `Motion.*` in `window_test.cpp`.
