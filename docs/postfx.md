@@ -72,7 +72,7 @@ The game writes `shaders/underwater.hlsl`: it includes `postfx_common.hlsli` and
 | `b0` `PostFrame_t` | `postSize` (target w, h, 1/w, 1/h), `postSource` (t0's), `postTime` (time, quality, has depth, encode), `postCamera` (near, far, orthographic) |
 | `b1` `postParams[n]` | Non-texture parameters in declaration order, one float4 each (float / int in `.x`) |
 
-A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU. Limits: `kPostMaxParams` (63) non-texture and `kPostMaxTextures` (4) texture parameters, `kPostMaxPrePasses` (32) pre-passes, `kPostMaxPassImages` (8) pre-pass images in one pass, 16 textures in one pass. A bad description is refused with the effect's name and the reason in `lastError()`. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
+A registered effect is added to the default order and to every existing stack (disabled). Until its shader is ready (or when it failed: `lastError()`), it is skipped; `ready()` is false until every shader, custom ones included, is on the GPU; `effectReady(name)` says it of one effect, so a game can show another one instead of a broken one. Limits: `kPostMaxParams` (63) non-texture and `kPostMaxTextures` (4) texture parameters, `kPostMaxPrePasses` (32) pre-passes, `kPostMaxPassImages` (8) pre-pass images in one pass, 16 textures in one pass. A bad description is refused with the effect's name and the reason in `lastError()`. The fixture `assets/shaders/test_postfx_invert.hlsl` is a minimal example.
 
 ### The sun's shadows in an effect
 

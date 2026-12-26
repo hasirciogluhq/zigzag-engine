@@ -388,6 +388,10 @@ public:
     // kPostLightOcclusion at the size of `depth`, or an invalid handle. It holds until render() of the same view, whose
     // effects can read it, or the next renderLight().
     [[nodiscard]] virtual GpuTextureHandle_t renderLight(const PostRenderDesc_t& desc) = 0;
+
+    // Every shader of this effect is ready: enabled, it draws. ready() cannot tell which of many effects is broken, this can,
+    // for a game that shows another effect instead. false for an unknown name.
+    [[nodiscard]] virtual bool effectReady(std::string_view effect) const = 0;
 };
 
 inline constexpr char kPostFxInterface[] = "PostFx001";

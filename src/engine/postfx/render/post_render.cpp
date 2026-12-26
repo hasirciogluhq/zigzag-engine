@@ -385,6 +385,11 @@ bool CPostFx::ready() const {
     return std::ranges::all_of(m_effects, [this](const PostEffect_t& effect) { return shadersReady(effect); });
 }
 
+bool CPostFx::effectReady(std::string_view effect) const {
+    const int32_t index = findEffect(effect);
+    return index >= 0 && shaderReady(m_vertex) && shaderReady(m_copy) && shadersReady(m_effects[static_cast<std::size_t>(index)]);
+}
+
 // --- pipelines and targets --------------------------------------------------
 
 GpuPipelineHandle_t CPostFx::pipelineFor(GpuShaderHandle_t fragment, EGpuFormat format, EGpuBlend blend) {

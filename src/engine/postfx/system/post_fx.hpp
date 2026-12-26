@@ -228,6 +228,7 @@ public:
     [[nodiscard]] PostFxStats_t stats() const override { return m_stats; }
     [[nodiscard]] PostNeeds_t needs(PostStackId_t stack, const glm::vec3& position) override;
     [[nodiscard]] GpuTextureHandle_t renderLight(const PostRenderDesc_t& desc) override;
+    [[nodiscard]] bool effectReady(std::string_view effect) const override;
 
 private:
     // --- CPU side (post_fx.cpp)

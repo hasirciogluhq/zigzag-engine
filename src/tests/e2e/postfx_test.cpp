@@ -1160,6 +1160,9 @@ TEST_F(PostFxRender, AShaderThatDoesNotFitItsPassIsReported) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         EXPECT_FALSE(postfx->ready());
+        EXPECT_FALSE(postfx->effectReady(desc.name));
+        EXPECT_FALSE(postfx->effectReady("no such effect"));
+        EXPECT_TRUE(postfx->effectReady(kPostTonemap));  // the others are not held back
         return std::string{postfx->lastError()};
     };
     PostEffectDesc_t desc = computeEffect();
