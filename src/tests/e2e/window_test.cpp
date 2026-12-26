@@ -81,6 +81,10 @@ protected:
         }
         hasWindow = true;
         vars = varsFactory->createVars();
+        for (const auto& [name, value] : startVars) {
+            std::ignore = vars->set(name, value, EVarSource::kConfig);  // as a config file read before the modules start
+        }
+        startVars.clear();
         if (!graphics->initialize({.window = platform->nativeWindow(), .vars = vars})) {
             setupError = std::string{"graphics: "} + graphics->lastError();
             return;
@@ -329,6 +333,7 @@ protected:
     static inline IText* text = nullptr;
     static inline IRenderer* renderer = nullptr;
     static inline IVars* vars = nullptr;
+    static inline std::vector<std::pair<std::string, VarValue_t>> startVars;  // for the next SetUpTestSuite()
     static inline FamilyId_t font = kNoFamily;
     static inline MaterialTemplateId_t blendTemplate;
     static inline bool hasWindow = false;
@@ -2674,6 +2679,254 @@ TEST_F(DynamicMesh, TransparentSortingFollowsTheNewVertices) {
 // Two views, shadows, transparency, text and lines with none of the optional features: what it costs is fixed here, so
 // a new feature cannot make every game pay for it. The picture's hash differs per device, so it is only recorded
 // (--gtest_output=json) to compare two builds on one machine.
+// --- the light stage ---
+
+class LightStage : public Window {
+protected:
+    static constexpr char kOcclusion[] = "window_test_light";
+    static constexpr char kHalve[] = "window_test_light_halve";
+    static constexpr char kCount[] = "window_test_light_count";
+    static constexpr char kJitter[] = "window_test_light_jitter";
+    static constexpr uint32_t kPixels = 128;
+    enum EMode : int { kValues, kChess, kDepth };
+
+    static void SetUpTestSuite() {
+        startVars = {{"light_screen_occlusion", true}};
+        Window::SetUpTestSuite();
+    }
+
+    void SetUp() override {
+        Window::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        registerEffects();
+        stack = postfx->createStack();
+        lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {0.3f, -0.5f, -1.0f}, .intensity = 2.0f}));
+        lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {-1.0f, -0.2f, -1.0f}, .color = {0.0f, 0.0f, 1.0f}}));
+        lights.push_back(lighting->create({.kind = ELightKind::kPoint, .position = {1.0f, 1.0f, 2.0f}, .color = {0.0f, 1.0f, 0.0f}, .intensity = 3.0f}));
+        targets.push_back(graphics->createTexture({.width = kPixels, .height = kPixels, .format = EGpuFormat::kRgba16Float,
+                                                   .usage = EGpuTextureUsage::kColorTarget | EGpuTextureUsage::kSampled,
+                                                   .debugName = "light-test-target"}, {}));
+        camera = frontView(targets.back());
+        camera.postStack = stack;
+        items = {{.mesh = quad(), .material = material("lit", {0.8f, 0.7f, 0.6f, 1.0f})}};
+    }
+
+    static void registerEffects() {
+        const PostPassDesc_t occlusion{.entry = "fragment_occlusion", .format = EGpuFormat::kRg8Unorm, .publish = kPostLightOcclusion};
+        std::ignore = postfx->registerEffect({.name = kOcclusion,
+                                              .shader = "test_postfx_light",
+                                              .parameters = {{.name = "ambient", .defaultValue = 1.0f},
+                                                             {.name = "sun", .defaultValue = 1.0f},
+                                                             {.name = "mode", .type = EPostParamType::kInt, .defaultValue = 0}},
+                                              .requiresDepth = true,
+                                              .prePasses = {occlusion},
+                                              .imagesOnly = true,
+                                              .needs = EPostNeed::kSurface,
+                                              .stage = EPostStage::kLight});
+        std::ignore = postfx->registerEffect({.name = kHalve,
+                                              .shader = "test_postfx_light",
+                                              .place = EPostPlace::kAfter,
+                                              .relativeTo = kOcclusion,
+                                              .prePasses = {{.entry = "fragment_halve", .format = EGpuFormat::kRg8Unorm, .publish = kPostLightOcclusion}},
+                                              .reads = {{.image = kPostLightOcclusion}},
+                                              .imagesOnly = true,
+                                              .stage = EPostStage::kLight});
+        std::ignore = postfx->registerEffect({.name = kCount,
+                                              .shader = "test_postfx_light",
+                                              .prePasses = {{.entry = "fragment_count", .keep = true},
+                                                            {.entry = "fragment_counted", .format = EGpuFormat::kRg8Unorm, .publish = kPostLightOcclusion}},
+                                              .imagesOnly = true,
+                                              .stage = EPostStage::kLight});
+        std::ignore = postfx->registerEffect({.name = kJitter,
+                                              .shader = "test_postfx_invert",
+                                              .parameters = {{.name = "amount", .defaultValue = 0.0f}},
+                                              .needs = EPostNeed::kJitter,
+                                              .stage = EPostStage::kScene});
+    }
+
+    void TearDown() override {
+        if (stack.valid()) {
+            postfx->destroyStack(stack);
+        }
+        if (hasWindow) {
+            vars->clear("render_scale", EVarSource::kUser);
+            vars->commit();
+        }
+        Window::TearDown();
+    }
+
+    std::vector<glm::vec4> shot() {
+        EXPECT_TRUE(settle([&] {
+            renderer->setView(camera);
+            renderer->submit(items);
+        }));
+        const std::vector<std::byte> bytes = graphics->readTexture(camera.target);
+        std::vector<glm::vec4> result(bytes.size() / 8);
+        for (size_t i = 0; i < result.size(); ++i) {
+            uint64_t half = 0;
+            std::memcpy(&half, bytes.data() + i * 8, 8);
+            result[i] = glm::unpackHalf4x16(half);
+        }
+        return result;
+    }
+
+    std::vector<glm::vec4> with(float ambient, float sun, EMode mode = kValues) {
+        EXPECT_TRUE(postfx->setEnabled(stack, kOcclusion, true)) << postfx->lastError();
+        EXPECT_TRUE(postfx->setFloat(stack, kOcclusion, "ambient", ambient));
+        EXPECT_TRUE(postfx->setFloat(stack, kOcclusion, "sun", sun));
+        EXPECT_TRUE(postfx->setInt(stack, kOcclusion, "mode", mode));
+        return shot();
+    }
+
+    static constexpr size_t kCentre = kPixels / 2 * kPixels + kPixels / 2;
+
+    PostStackId_t stack;
+    ViewDesc_t camera;
+    std::vector<DrawItem_t> items;
+};
+
+TEST_F(LightStage, EachChannelDarkensItsLightOnly) {
+    const std::vector<glm::vec4> off = shot();
+    EXPECT_EQ(renderer->stats().surfaceDrawCalls, 0u) << "no effect wants it";
+    const std::vector<glm::vec4> all = with(1.0f, 1.0f);
+    EXPECT_EQ(renderer->stats().surfaceDrawCalls, 1u);
+    EXPECT_EQ(postfx->stats().effects, 1u);
+    EXPECT_TRUE(all == off) << "all light is the picture without the effect";
+
+    const std::vector<glm::vec4> noAmbient = with(0.0f, 1.0f);
+    const std::vector<glm::vec4> noSun = with(1.0f, 0.0f);
+    const std::vector<glm::vec4> neither = with(0.0f, 0.0f);
+    const Ambient_t ambient = lighting->environment().ambient;
+    const glm::vec3 albedo{std::pow(0.8f, 2.2f), std::pow(0.7f, 2.2f), std::pow(0.6f, 2.2f)};
+    const glm::vec3 wanted = albedo * (ambient.sky + ambient.ground) * 0.5f * ambient.intensity * 0.9f;  // the quad looks along +Z
+    for (const size_t pixel : {kCentre, kCentre + 20, kCentre - kPixels * 15}) {
+        const glm::vec3 lost{all[pixel] - noAmbient[pixel]};
+        const glm::vec3 sun{all[pixel] - noSun[pixel]};
+        const glm::vec3 rest{neither[pixel]};
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(lost[c], wanted[c], 0.002f);
+            EXPECT_GT(sun[c], 0.05f);
+            EXPECT_NEAR(all[pixel][c], lost[c] + sun[c] + rest[c], 0.004f);
+        }
+        EXPECT_GT(rest.g, 0.05f) << "the point light stays";
+        EXPECT_GT(rest.b, 0.05f) << "the second directional light stays";
+    }
+    const std::vector<glm::vec4> half = with(0.5f, 1.0f);
+    EXPECT_NEAR(all[kCentre].b - half[kCentre].b, wanted.b * 0.5f, 0.003f);
+}
+
+TEST_F(LightStage, EveryPixelTakesItsOwnValue) {
+    const std::vector<glm::vec4> all = with(1.0f, 1.0f);
+    const std::vector<glm::vec4> dark = with(0.0f, 1.0f);
+    const auto check = [&](const std::vector<glm::vec4>& chess) {
+        size_t wrong = 0;
+        for (uint32_t y = 32; y < 96; ++y) {
+            for (uint32_t x = 32; x < 96; ++x) {
+                const size_t at = y * kPixels + x;
+                const float wanted = ((x + y) & 1) == 0 ? all[at].b : dark[at].b;
+                // The jitter moves the highlights of the lights a little too. A lookup half a pixel beside would be 0.5.
+                wrong += std::abs(chess[at].b - wanted) > (all[at].b - dark[at].b) * 0.2f ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(wrong, 0u);
+    };
+    check(with(1.0f, 1.0f, kChess));
+
+    // The picture moves with the jitter, and the occlusion with it.
+    ASSERT_TRUE(postfx->setEnabled(stack, kJitter, true)) << postfx->lastError();
+    camera.historyId = 90;
+    for (int i = 0; i < 3; ++i) {
+        check(shot());
+        EXPECT_EQ(renderer->lastError(), std::string{});
+    }
+}
+
+TEST_F(LightStage, TheEffectSeesTheSurfacesAndTheirDepth) {
+    for (const float scale : {1.0f, 0.5f}) {
+        SCOPED_TRACE(scale);
+        vars->set("render_scale", scale);
+        vars->commit();
+        const std::vector<glm::vec4> dark = with(0.0f, 1.0f);
+        const std::vector<glm::vec4> seen = with(1.0f, 1.0f, kDepth);
+        // Drawn: no ambient light. The depth 5 m away with planes at 0.1 and 100 m is 0.981 of the sun.
+        const float sun = with(0.0f, 1.0f)[kCentre].r - with(0.0f, 0.0f)[kCentre].r;
+        EXPECT_NEAR(dark[kCentre].r - seen[kCentre].r, sun * (1.0f - 0.981f), 0.006f);
+    }
+}
+
+TEST_F(LightStage, AnEffectTakesWhatTheOneBeforeItMade) {
+    const float full = with(1.0f, 1.0f)[kCentre].b;
+    const float none = with(0.0f, 1.0f)[kCentre].b;
+    const float sunless = with(0.0f, 0.0f)[kCentre].b;
+    ASSERT_TRUE(postfx->setEnabled(stack, kHalve, true)) << postfx->lastError();
+    const float halved = with(0.5f, 1.0f)[kCentre].b;
+    EXPECT_EQ(postfx->stats().effects, 2u);
+    EXPECT_NEAR(halved, sunless + (full - none) * 0.25f + (none - sunless) * 0.5f, 0.004f);
+    // Alone it halves all the light.
+    ASSERT_TRUE(postfx->setEnabled(stack, kOcclusion, false));
+    EXPECT_NEAR(shot()[kCentre].b, sunless + (full - sunless) * 0.5f, 0.004f);
+    EXPECT_EQ(postfx->stats().effects, 1u);
+    // An effect whose image the next one replaces unread does not run.
+    ASSERT_TRUE(postfx->setEnabled(stack, kHalve, false));
+    ASSERT_TRUE(postfx->setOrder(stack, std::array<std::string, 2>{kHalve, kOcclusion}));
+    ASSERT_TRUE(postfx->setEnabled(stack, kHalve, true));
+    EXPECT_NEAR(with(1.0f, 1.0f)[kCentre].b, full, 0.002f);
+    EXPECT_EQ(postfx->stats().effects, 1u);
+}
+
+TEST_F(LightStage, KeptImagesReachTheNextFrame) {
+    const float full = with(1.0f, 1.0f)[kCentre].b;
+    const float none = with(0.0f, 1.0f)[kCentre].b;
+    ASSERT_TRUE(postfx->setEnabled(stack, kOcclusion, false));
+    ASSERT_TRUE(postfx->setEnabled(stack, kCount, true)) << postfx->lastError();
+    std::ignore = shot();
+    camera.historyId = 91;
+    camera.cameraCut = true;
+    for (const float ambient : {0.25f, 0.5f, 0.75f, 1.0f}) {
+        pump();
+        frame([&] {
+            renderer->setView(camera);
+            renderer->submit(items);
+        });
+        camera.cameraCut = false;
+        const std::vector<std::byte> bytes = graphics->readTexture(camera.target);
+        uint64_t bits = 0;
+        std::memcpy(&bits, bytes.data() + kCentre * 8, 8);
+        EXPECT_NEAR(glm::unpackHalf4x16(bits).b, none + (full - none) * ambient, 0.003f) << ambient;
+    }
+}
+
+TEST_F(LightStage, WhatCannotWorkIsRefusedWithTheReason) {
+    const auto refused = [&](PostEffectDesc_t desc, const char* reason) {
+        desc.name = "window_test_light_refused";
+        desc.shader = "test_postfx_light";
+        EXPECT_FALSE(postfx->registerEffect(desc));
+        EXPECT_NE(std::string{postfx->lastError()}.find(reason), std::string::npos) << postfx->lastError();
+    };
+    const std::vector<PostPassDesc_t> passes{{.entry = "fragment_occlusion", .publish = kPostLightOcclusion}};
+    refused({.prePasses = passes, .stage = EPostStage::kLight}, "set imagesOnly");
+    refused({.prePasses = passes, .imagesOnly = true, .needs = EPostNeed::kMotion, .stage = EPostStage::kLight}, "only need kSurface");
+    refused({.prePasses = passes, .imagesOnly = true}, "only an effect of the stage kLight can");
+}
+
+// The variable is off, as by default.
+class LightStageOff : public LightStage {
+protected:
+    static void SetUpTestSuite() { Window::SetUpTestSuite(); }
+};
+
+TEST_F(LightStageOff, TheEffectIsNamedAndDoesNotRun) {
+    EXPECT_FALSE(lighting->setScreenOcclusion({}));
+    EXPECT_EQ(lighting->shaderDefines().size(), lighting->clustered() ? 0u : 1u);
+    const std::vector<glm::vec4> off = shot();
+    EXPECT_TRUE(with(0.0f, 0.0f) == off);
+    EXPECT_EQ(renderer->stats().surfaceDrawCalls, 0u);
+    EXPECT_EQ(postfx->stats().effects, 0u);
+    EXPECT_NE(std::string{renderer->lastError()}.find("light_screen_occlusion 1"), std::string::npos) << renderer->lastError();
+}
+
 TEST_F(Window, ASceneWithoutOptionalFeaturesCostsTheSame) {
     const GpuTextureHandle_t into = target(256, 256);
     lights.push_back(lighting->create({.kind = ELightKind::kDirectional, .direction = {1.0f, -1.0f, -0.5f}, .intensity = 2.0f, .castsShadows = true}));

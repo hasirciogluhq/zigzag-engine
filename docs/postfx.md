@@ -245,6 +245,22 @@ With `.stage = EPostStage::kScene` an effect draws the picture at the size of `P
 - When only kScene effects run and the sizes differ, the last picture is scaled into the output at the end.
 - Pre-passes count their size from the scene picture in both stages, unless they set `.sourceSize`.
 
+### Before the scene is lit
+
+With `.stage = EPostStage::kLight` an effect runs between the surface pass and the colour pass and publishes how much light reaches each pixel, for the lit shaders (`docs/lighting.md`, Screen occlusion; the variable `light_screen_occlusion` must be on at the start):
+
+```cpp
+postfx->registerEffect({.name = "corners", .shader = "corners",
+                        .prePasses = {{.entry = "fragment_corners", .format = zigzag::EGpuFormat::kRg8Unorm, .publish = zigzag::kPostLightOcclusion}},
+                        .imagesOnly = true, .needs = zigzag::EPostNeed::kSurface, .stage = zigzag::EPostStage::kLight});
+```
+
+- r: ambient light, g: the first directional light, 1 all of it.
+- t1 is the depth of the opaque scene. There is no picture yet: t0 is white, `sampleInput()` gives 1. `.imagesOnly` is a must and `kSurface` the only need; motion, jitter and the opaque picture do not exist yet. The previous matrices and kept images work, so an effect can follow the camera from frame to frame, but not what moved by itself.
+- Several such effects make a chain: one that lists `kPostLightOcclusion` in `.reads` gets what the one before it made and publishes the changed image. One whose image is replaced unread does not run.
+- Effects of the other stages may read the image too.
+- `IRenderer` calls `renderLight()`. Who draws without it calls that between its depth pass and its lights, then `render()` for the same view.
+
 ### What an effect needs from the renderer
 
 `.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kOpaque`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view and serves `kSurface` and `kOpaque`, and for views with a `historyId` also `kMotion` and `kJitter`.

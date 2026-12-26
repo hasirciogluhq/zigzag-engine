@@ -33,6 +33,8 @@ void defineVars(IVars* vars) {
                   .defaultValue = 4096, .flags = EVarFlags::kArchive, .minimum = 256.0f, .maximum = 16384.0f});
     vars->define({.name = "shadow_bias", .description = "Multiplies every shadow bias (0: none)",
                   .defaultValue = 1.0f, .flags = EVarFlags::kArchive, .minimum = 0.0f, .maximum = 10.0f});
+    vars->define({.name = "light_screen_occlusion", .description = "Post effects may darken the light per pixel (read at start)",
+                  .defaultValue = false, .flags = EVarFlags::kArchive});
 }
 
 LightingSettings_t readSettings(const IVars* vars, bool clustered, uint32_t maxTextureSize) {
@@ -99,6 +101,17 @@ bool CLighting::initialize(const LightingDesc_t& desc) {
         return true;
     }
     IGraphics& graphics = *desc.graphics;
+    m_screenOcclusion = desc.vars != nullptr && desc.vars->getBool("light_screen_occlusion");
+    if (m_screenOcclusion) {
+        constexpr std::array<std::byte, 4> kWhite{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+        m_white = graphics.createTexture({.width = 1, .height = 1, .format = EGpuFormat::kRgba8Unorm, .debugName = "lighting white"}, kWhite);
+        m_screenSampler = graphics.createSampler({.minFilter = EGpuFilter::kLinear, .magFilter = EGpuFilter::kLinear,
+                                                  .mipFilter = EGpuFilter::kNearest, .debugName = "lighting_screen_occlusion"});
+        if (!m_white.valid() || !m_screenSampler.valid()) {
+            fail("lighting: the screen occlusion could not be created: " + std::string{graphics.lastError()});
+            return false;
+        }
+    }
     m_sampler = graphics.createSampler({.minFilter = EGpuFilter::kLinear, .magFilter = EGpuFilter::kLinear,
                                         .mipFilter = EGpuFilter::kNearest, .compare = true,
                                         .compareOp = EGpuCompare::kLessEqual, .debugName = "lighting_shadow"});
@@ -123,7 +136,12 @@ void CLighting::shutdown() {
         graphics.destroy(m_lightBuffer);
         graphics.destroy(m_clusterBuffer);
         graphics.destroy(m_indexBuffer);
+        graphics.destroy(m_white);
+        graphics.destroy(m_screenSampler);
     }
+    m_white = m_occlusion = {};
+    m_screenSampler = {};
+    m_screenOcclusion = false;
     m_atlas = {};
     m_sampler = {};
     m_lightBuffer = m_clusterBuffer = m_indexBuffer = {};
@@ -254,10 +272,25 @@ void CLighting::upload() {
 }
 
 std::vector<ShaderDefine_t> CLighting::shaderDefines() const {
-    if (m_clustered) {
-        return {};
+    std::vector<ShaderDefine_t> defines;
+    if (!m_clustered) {
+        defines.push_back({.name = "ZIGZAG_LIGHTING_UNIFORM_LIGHTS"});
     }
-    return {ShaderDefine_t{.name = "ZIGZAG_LIGHTING_UNIFORM_LIGHTS"}};
+    if (m_screenOcclusion) {
+        defines.push_back({.name = "ZIGZAG_LIGHTING_SCREEN_OCCLUSION"});
+    }
+    return defines;
+}
+
+bool CLighting::setScreenOcclusion(GpuTextureHandle_t image) {
+    if (!m_screenOcclusion) {
+        return false;
+    }
+    m_occlusion = image;
+    if (const auto binding = std::ranges::find(m_bindings, kLightingScreenOcclusionSlot, &LightingBinding_t::slot); binding != m_bindings.end()) {
+        binding->texture = image.valid() ? image : m_white;
+    }
+    return true;
 }
 
 LightingStats_t CLighting::stats() const {
@@ -317,6 +350,11 @@ void CLighting::buildBindings() {
                           .name = "lighting_block"});
     m_bindings.push_back({.kind = ELightingBinding::kTexture, .slot = kLightingShadowAtlasSlot, .texture = m_atlas,
                           .sampler = m_sampler, .name = "lighting_shadow_atlas"});
+    if (m_screenOcclusion) {
+        m_bindings.push_back({.kind = ELightingBinding::kTexture, .slot = kLightingScreenOcclusionSlot,
+                              .texture = m_occlusion.valid() ? m_occlusion : m_white, .sampler = m_screenSampler,
+                              .name = "lighting_screen_occlusion"});
+    }
     if (m_clustered) {
         m_bindings.push_back({.kind = ELightingBinding::kStorageBuffer, .slot = kLightingLightsSlot, .buffer = m_lightBuffer,
                               .name = "lighting_lights"});
@@ -403,7 +441,9 @@ void CLighting::fillUniforms(const LightingView_t& view, const glm::mat4& viewPr
     m_uniforms.skyHorizon = glm::vec4{env.sky.horizon, 1.0f};
     m_uniforms.skyGround = glm::vec4{env.sky.ground, 1.0f};
     const float atlas = static_cast<float>(std::max(frame.shadowAtlasSize > 0 ? frame.shadowAtlasSize : settings.atlasSize, 1u));
-    m_uniforms.shadowParams = {1.0f / atlas, settings.quality > 0 && !frame.shadowViews.empty() ? 1.0f : 0.0f, 0.0f, 0.0f};
+    m_uniforms.shadowParams = {1.0f / atlas, settings.quality > 0 && !frame.shadowViews.empty() ? 1.0f : 0.0f,
+                               view.jitter.x / static_cast<float>(std::max(view.width, 1u)),
+                               view.jitter.y / static_cast<float>(std::max(view.height, 1u))};
     for (uint32_t c = 0; c < kLightingMaxCascades; ++c) {
         m_uniforms.cascadeSplits[static_cast<int>(c)] = c < frame.cascadeCount ? frame.cascadeSplits[c + 1] : 0.0f;
     }

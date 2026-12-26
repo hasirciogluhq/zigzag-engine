@@ -62,7 +62,8 @@ LightingView_t CRenderSystem::lightingView(const View_t& view) const {
             .nearPlane = view.nearPlane,
             .farPlane = view.farPlane,
             .width = view.hdrWidth,
-            .height = view.hdrHeight};
+            .height = view.hdrHeight,
+            .jitter = view.now.jitter};
 }
 
 // Views against their targets: the rectangle, the HDR size, the camera.
@@ -115,7 +116,12 @@ void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
         view.farPlane = planes.farPlane;
         view.orthographic = planes.orthographic;
         const PostNeeds_t needs = m_postfx != nullptr ? m_postfx->needs(desc.postStack, view.eye) : PostNeeds_t{};
-        view.wantsSurface = hasFlag(needs.flags, EPostNeed::kSurface);
+        view.wantsLight = needs.light && m_lighting != nullptr && m_lighting->setScreenOcclusion({});
+        if (needs.light && !view.wantsLight && !m_lightStageReported) {
+            m_lightStageReported = true;
+            fail("an effect of the stage kLight is on, but the lit shaders read no occlusion: set light_screen_occlusion 1 before the start");
+        }
+        view.wantsSurface = view.wantsLight || hasFlag(needs.flags, EPostNeed::kSurface);
         view.wantsOpaque = hasFlag(needs.flags, EPostNeed::kOpaque);
         resolveHistory(view, needs);
         const bool motion = hasFlag(needs.flags, EPostNeed::kMotion) && view.desc.historyId != 0;

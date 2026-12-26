@@ -74,6 +74,10 @@ inline constexpr uint32_t kPostMaxTextures = 4;  // texture parameters of one ef
 inline constexpr uint32_t kPostMaxPrePasses = 32;  // pre-passes of one custom effect
 inline constexpr uint32_t kPostMaxPassImages = 8;  // pre-pass images one pass reads (t7..t14)
 
+// What the effects of the stage kLight make, under this name (PostPassDesc_t::publish): how much light reaches each pixel, r
+// ambient, g the first directional light (1: all of it).
+inline constexpr char kPostLightOcclusion[] = "light_occlusion";
+
 // kVec4 and kColor both hold a glm::vec4; a colour is linear rgba.
 enum class EPostParamType : uint8_t { kFloat, kInt, kVec4, kColor, kTexture };
 
@@ -115,6 +119,9 @@ struct PostNeeds_t {
     // The largest of the effects with kJitter; 0: no jitter. IRenderer takes more, up to 255, for a scene picture smaller than
     // the output: as many for each pixel of the output as without it.
     uint32_t jitterSamples = 0;
+    // An effect of the stage kLight would run in renderLight(), which needs the depth and the surface image before the scene
+    // is lit. `flags` leaves these effects out.
+    bool light = false;
 };
 
 // The size an effect draws the picture at.
@@ -122,6 +129,10 @@ enum class EPostStage : uint8_t {
     kOutput,  // the size of the output. The first of them enlarges a smaller scene picture
     kScene,   // the size of the scene picture (PostRenderDesc_t::input), before it is enlarged. Must run before every
               // enabled kOutput effect that draws; one that does not is skipped, and lastError() names both once
+    // Before the scene is lit, in renderLight(): there is no picture yet (t0 is white), only depth and the surface image.
+    // `imagesOnly`, needs nothing but kSurface, and publishes kPostLightOcclusion or an image that a later kLight effect reads.
+    // It may read kPostLightOcclusion too: that is what the effect before it made.
+    kLight,
 };
 
 // What a pre-pass's setup function sees.
@@ -371,6 +382,12 @@ public:
     // The union of PostEffectDesc_t::needs over the effects that render() would run for a camera at this position (volumes
     // can turn effects on), with a depth image. Resolves the stack like render(). Nothing for a stale id.
     [[nodiscard]] virtual PostNeeds_t needs(PostStackId_t stack, const glm::vec3& position) = 0;
+
+    // Runs the effects of the stage kLight, before the scene of this view is lit; IRenderer calls it when needs() says `light`.
+    // `desc` as for render(), without input and output: `depth` and `surface` of the opaque scene. Returns the image
+    // kPostLightOcclusion at the size of `depth`, or an invalid handle. It holds until render() of the same view, whose
+    // effects can read it, or the next renderLight().
+    [[nodiscard]] virtual GpuTextureHandle_t renderLight(const PostRenderDesc_t& desc) = 0;
 };
 
 inline constexpr char kPostFxInterface[] = "PostFx001";

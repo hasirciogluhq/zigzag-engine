@@ -8,7 +8,10 @@
 //   t9..t11 space2  lights, cluster ranges, light index list (storage buffers, bindStorageBuffer slots 0..2; not with
 //                   ZIGZAG_LIGHTING_UNIFORM_LIGHTS). SDL_GPU puts fragment storage buffers right after the shader's
 //                   textures, so these registers follow the highest texture register used (t8 today). When the
-//                   environment texture (reserved t9) arrives they move to t10..t12 here, nowhere else.
+//                   environment texture arrives they move here, nowhere else.
+// With ZIGZAG_LIGHTING_SCREEN_OCCLUSION (light_screen_occlusion 1: ILighting::shaderDefines()):
+//   t9 / s9 space2  how much ambient light (r) and light of the first directional light (g) reaches each pixel of the
+//                   view; the storage buffers are at t10..t12
 // With ZIGZAG_LIGHTING_UNIFORM_LIGHTS (a device without storage buffers: ILighting::shaderDefines()) the lights are a
 // fixed array at the end of the block and every fragment loops over all of them.
 // Fog is not here: it lives in the renderer's view block (LightingFrame_t::fog hands the values over).
@@ -21,6 +24,10 @@
 //   float3 lightingAmbient(normal)
 //   float  lightingShadow(shadowIndex, position, normal, ndl)    one shadow view, 3x3 PCF; 1 lit, 0 shadowed
 //   float  lightingSunShadow(position, normal)                   the first directional light's cascaded shadow
+//   float2 lightingScreenOcclusion(position)                     x: ambient, y: first directional light; 1 lit. Already in
+//                                                                evaluateLights(); for a shader with lights of its own
+// The place on the screen follows from `position`. A shader that draws somewhere else (a weapon with a field of view of its
+// own) sets `lightingScreenUv = SV_Position.xy / viewport` first, or `lightingScreenOccluded = false` to take none.
 // position: world space; normal: normalized geometric normal (the normal offset against acne is applied here);
 // view: normalized, from the surface toward the camera. Results are linear HDR radiance, without fog.
 #ifndef ZIGZAG_LIGHTING_HLSLI
@@ -59,7 +66,7 @@ cbuffer LightingUniforms_t : register(b2, space3) {
     float4 lightingSkyZenith;         // rgb, w: sun disc strength
     float4 lightingSkyHorizon;
     float4 lightingSkyGround;
-    float4 lightingShadowParams;      // x: 1 / atlas size, y: shadows on (1) / off (0)
+    float4 lightingShadowParams;      // x: 1 / atlas size, y: shadows on (1) / off (0), zw: jitter of the picture in uv
     float4 lightingCascadeSplits;     // far view depth of cascades 0..3
     LightingLight_t lightingDirectional[ZIGZAG_LIGHTING_MAX_DIRECTIONAL];
     LightingShadow_t lightingShadows[ZIGZAG_LIGHTING_MAX_SHADOWS];
@@ -71,11 +78,41 @@ cbuffer LightingUniforms_t : register(b2, space3) {
 Texture2D<float> lightingShadowAtlas : register(t8, space2);
 SamplerComparisonState lightingShadowSampler : register(s8, space2);
 
+#ifdef ZIGZAG_LIGHTING_SCREEN_OCCLUSION
+Texture2D<float4> lightingScreenOcclusionImage : register(t9, space2);
+SamplerState lightingScreenOcclusionSampler : register(s9, space2);
+#endif
+
 #ifndef ZIGZAG_LIGHTING_UNIFORM_LIGHTS
+#ifdef ZIGZAG_LIGHTING_SCREEN_OCCLUSION
+StructuredBuffer<LightingLight_t> lightingLights : register(t10, space2);
+StructuredBuffer<uint2> lightingClusters : register(t11, space2);
+StructuredBuffer<uint> lightingLightIndices : register(t12, space2);
+#else
 StructuredBuffer<LightingLight_t> lightingLights : register(t9, space2);
 StructuredBuffer<uint2> lightingClusters : register(t10, space2);  // x: first index, y: count
 StructuredBuffer<uint> lightingLightIndices : register(t11, space2);
 #endif
+#endif
+
+static float2 lightingScreenUv = float2(-1.0, -1.0);  // below 0: where the position is on the screen
+static bool lightingScreenOccluded = true;
+
+float2 lightingScreenOcclusion(float3 position) {
+#ifdef ZIGZAG_LIGHTING_SCREEN_OCCLUSION
+    if (!lightingScreenOccluded) {
+        return float2(1.0, 1.0);
+    }
+    float2 uv = lightingScreenUv;
+    if (uv.x < 0.0) {
+        float4 clip = mul(lightingViewProjection, float4(position, 1.0));
+        uv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5 + lightingShadowParams.zw;
+    }
+    return lightingScreenOcclusionImage.SampleLevel(lightingScreenOcclusionSampler, uv, 0.0).rg;
+#else
+    return float2(1.0, 1.0);
+#endif
+}
 
 // 1: lit, 0: in shadow. 3x3 PCF on the comparison sampler, kept inside the view's atlas rectangle.
 float lightingShadow(int shadowIndex, float3 position, float3 normal, float ndl) {
@@ -214,12 +251,19 @@ float lightingSunShadow(float3 position, float3 normal) {
 float3 evaluateLightsSpecular(float3 position, float3 normal, float3 view, float3 diffuse, float3 specularColor,
                               float specularPower, float occlusion) {
     float3 color = diffuse * lightingAmbient(normal) * 0.9 * occlusion;
+#ifdef ZIGZAG_LIGHTING_SCREEN_OCCLUSION
+    float2 screen = lightingScreenOcclusion(position);
+    color *= screen.x;
+#endif
 
     for (uint d = 0; d < lightingCounts.x; ++d) {
         LightingLight_t light = lightingDirectional[d];
         float3 L = -light.directionType.xyz;
         float ndl = max(dot(normal, L), 0.0);
         float shadow = lightingDirectionalShadow(light, position, normal, ndl);
+#ifdef ZIGZAG_LIGHTING_SCREEN_OCCLUSION
+        shadow *= d == 0 ? screen.y : 1.0;
+#endif
         color += lightingBlinnPhong(L, normal, view, light.colorIntensity.rgb * shadow, diffuse, specularColor,
                                     specularPower);
     }

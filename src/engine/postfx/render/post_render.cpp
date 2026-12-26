@@ -242,6 +242,8 @@ void CPostFx::releaseResources() {
     m_pipelines.clear();
     m_targets.clear();
     m_kept.clear();
+    m_published.clear();
+    m_lightRan = false;
 }
 
 // --- shaders ----------------------------------------------------------------
@@ -586,13 +588,13 @@ bool CPostFx::readBy(std::span<const PostSetting_t* const> effects, std::string_
 }
 
 // The effects of the resolved stack that a render would run, in order.
-std::vector<const PostSetting_t*> CPostFx::effectsToRun(const PostStack_t& stack, bool hasDepth) {
+std::vector<const PostSetting_t*> CPostFx::effectsToRun(const PostStack_t& stack, bool hasDepth, bool light) {
     std::vector<const PostSetting_t*> active;
     if (!builtinsReady() || !varOn("postfx_enable")) {
         return active;
     }
     for (const PostSetting_t& setting : stack.resolved) {
-        if (effectRuns(setting, hasDepth)) {
+        if ((m_effects[setting.effect].stage == EPostStage::kLight) == light && effectRuns(setting, hasDepth)) {
             active.push_back(&setting);
         }
     }
@@ -626,7 +628,8 @@ PostNeeds_t CPostFx::needs(PostStackId_t stack, const glm::vec3& position) {
         return needs;
     }
     resolve(stack, position);
-    for (const PostSetting_t* setting : effectsToRun(*found, true)) {
+    needs.light = !effectsToRun(*found, true, true).empty();
+    for (const PostSetting_t* setting : effectsToRun(*found, true, false)) {
         const PostEffect_t& effect = m_effects[setting->effect];
         needs.flags = needs.flags | effect.needs;
         if (hasFlag(effect.needs, EPostNeed::kJitter)) {
@@ -665,18 +668,68 @@ void CPostFx::dropUnread(std::vector<const PostSetting_t*>& active) const {
     for (std::size_t i = active.size(); i-- > 0;) {
         const PostEffect_t& effect = m_effects[active[i]->effect];
         const std::span later = std::span<const PostSetting_t* const>{active}.subspan(i + 1);
-        if (effect.imagesOnly &&
-            std::ranges::none_of(effect.prePasses, [&](const PostPassDesc_t& pass) { return readBy(later, pass.publish); })) {
+        // The lit shaders read the last image of this name.
+        const bool lightReads = std::ranges::none_of(later, [this](const PostSetting_t* setting) {
+            return std::ranges::contains(m_effects[setting->effect].prePasses, kPostLightOcclusion, &PostPassDesc_t::publish);
+        });
+        if (effect.imagesOnly && std::ranges::none_of(effect.prePasses, [&](const PostPassDesc_t& pass) {
+                return readBy(later, pass.publish) || (lightReads && pass.publish == kPostLightOcclusion);
+            })) {
             active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
 }
 
-void CPostFx::render(const PostRenderDesc_t& desc) {
+void CPostFx::releasePublished() {
+    for (const PostPublished_t& published : m_published) {
+        release(published.image);
+    }
+    m_published.clear();
+}
+
+void CPostFx::beginRender() {
     m_stats.passes = 0;
     m_stats.effects = 0;
     m_stats.pixelsShaded = 0;
     m_stats.copied = false;
+    ++m_renderCount;
+}
+
+GpuTextureHandle_t CPostFx::renderLight(const PostRenderDesc_t& desc) {
+    const PostStack_t* stack = findStack(desc.stack);
+    const GpuTextureInfo_t info = m_graphics != nullptr ? m_graphics->textureInfo(desc.depth) : GpuTextureInfo_t{};
+    if (stack == nullptr || info.width == 0) {
+        return {};
+    }
+    releasePublished();  // of a renderLight() without its render()
+    beginRender();
+    m_lightRan = true;
+    m_frame = {.depth = desc.depth,
+               .inputSize = {info.width, info.height},
+               .outputSize = {info.width, info.height},
+               .hasDepth = true,
+               .time = desc.time,
+               .quality = quality(),
+               .camera = desc.camera,
+               .desc = &desc};
+    resolve(desc.stack, desc.camera.position);
+    const std::vector<const PostSetting_t*> active = effectsToRun(*stack, true, true);
+    m_graphics->pushDebugGroup("postfx light");
+    const PostImage_t nothing{.texture = m_white, .width = info.width, .height = info.height, .format = EGpuFormat::kRgba8Unorm};
+    for (std::size_t i = 0; i < active.size(); ++i) {
+        runEffect(*active[i], std::span{active}.subspan(i + 1), nothing, {});
+        ++m_stats.effects;
+    }
+    m_graphics->popDebugGroup();
+    m_frame.desc = nullptr;
+    const auto made = std::ranges::find(m_published, std::string_view{kPostLightOcclusion}, &PostPublished_t::name);
+    return made != m_published.end() ? made->image.texture : GpuTextureHandle_t{};
+}
+
+void CPostFx::render(const PostRenderDesc_t& desc) {
+    if (!std::exchange(m_lightRan, false)) {
+        beginRender();
+    }
     if (m_graphics == nullptr) {
         return;
     }
@@ -690,7 +743,6 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
         return;
     }
     const PostImage_t input{.texture = desc.input, .width = inputInfo.width, .height = inputInfo.height, .format = inputInfo.format};
-    ++m_renderCount;
     m_frame = {.depth = desc.depth,
                .inputSize = {inputInfo.width, inputInfo.height},
                .outputSize = {output.width, output.height},
@@ -703,7 +755,7 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
     std::vector<const PostSetting_t*> active;
     if (const PostStack_t* stack = findStack(desc.stack)) {
         resolve(desc.stack, desc.camera.position);
-        active = effectsToRun(*stack, m_frame.hasDepth);
+        active = effectsToRun(*stack, m_frame.hasDepth, false);
     }
 
     m_graphics->pushDebugGroup("postfx");
@@ -735,11 +787,8 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
         copy(source, output);  // the picture still has the size of the scene, or a target failed
         release(source);
     }
-    for (const PostPublished_t& published : m_published) {
-        release(published.image);
-    }
-    m_published.clear();
-    if (desc.historyId != 0) {  // of passes that did not run in this frame
+    releasePublished();
+    if (desc.historyId != 0) { // of passes that did not run in this frame
         dropKept([&](const PostKept_t& kept) {
             return kept.stack == desc.stack && kept.historyId == desc.historyId && kept.render != m_renderCount;
         });
@@ -938,7 +987,7 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
             keep(index, static_cast<uint32_t>(i), image);
             image.pooled = false;  // the view holds it, whoever else reads it
         }
-        if (made && readBy(later, desc.publish)) {
+        if (made && (desc.publish == kPostLightOcclusion || readBy(later, desc.publish))) {
             publish(desc.publish, image);
         } else {
             release(image);

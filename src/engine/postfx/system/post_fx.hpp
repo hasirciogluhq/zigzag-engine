@@ -227,6 +227,7 @@ public:
     void render(const PostRenderDesc_t& desc) override;
     [[nodiscard]] PostFxStats_t stats() const override { return m_stats; }
     [[nodiscard]] PostNeeds_t needs(PostStackId_t stack, const glm::vec3& position) override;
+    [[nodiscard]] GpuTextureHandle_t renderLight(const PostRenderDesc_t& desc) override;
 
 private:
     // --- CPU side (post_fx.cpp)
@@ -257,7 +258,10 @@ private:
     [[nodiscard]] bool shadersReady(const PostEffect_t& effect) const;
     [[nodiscard]] bool builtinsReady() const;
     [[nodiscard]] bool effectRuns(const PostSetting_t& setting, bool hasDepth) const;
-    [[nodiscard]] std::vector<const PostSetting_t*> effectsToRun(const PostStack_t& stack, bool hasDepth);
+    // light: those of renderLight(), otherwise those of render().
+    [[nodiscard]] std::vector<const PostSetting_t*> effectsToRun(const PostStack_t& stack, bool hasDepth, bool light);
+    void beginRender();
+    void releasePublished();
     [[nodiscard]] bool readBy(std::span<const PostSetting_t* const> effects, std::string_view image) const;
     void dropLateScene(std::vector<const PostSetting_t*>& active);
     void reportUnserved(std::span<const PostSetting_t* const> active);
@@ -321,9 +325,10 @@ private:
     GpuTextureHandle_t m_noSurface;  // for a render() without PostRenderDesc_t::surface
     std::vector<PostPipeline_t> m_pipelines;
     std::vector<PostTarget_t> m_targets;
-    std::vector<PostPublished_t> m_published;  // of the render() in progress
+    std::vector<PostPublished_t> m_published;  // of the renderLight() and render() in progress
     std::vector<PostKept_t> m_kept;
-    uint64_t m_renderCount = 0;
+    uint64_t m_renderCount = 0;  // a renderLight() counts together with the render() after it
+    bool m_lightRan = false;     // renderLight() ran, its render() did not yet
     uint64_t m_frameCount = 0;  // pump() calls
     PostFrameInfo_t m_frame;  // of the render() in progress
     PostFxStats_t m_stats;

@@ -115,6 +115,7 @@ void CRenderSystem::shutdown() {
     m_drawHistory = {};
     m_previous.clear();
     m_sharedMotionReported = false;
+    m_lightStageReported = false;
     m_sharedHistoryReported = false;
     for (auto& tables : m_tables) {
         for (PreparedTable_t& table : tables) {

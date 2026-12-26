@@ -70,7 +70,7 @@ Included in the fragment stage of lit shaders (it guards itself and declares fra
 | `t8 / s8 space2` | shadow atlas + comparison sampler | kTexture, slot 8 |
 | `t9, t10, t11 space2` | lights, cluster ranges, light index list (storage buffers) | kStorageBuffer, slots 0, 1, 2 |
 
-t9 is reserved for an environment texture (not used yet) and t10..t15 are lighting's. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register (t8 today); when an environment texture arrives they move to t10..t12 inside `lighting.hlsli` only. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `system/lighting_system.hpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
+With `light_screen_occlusion` there is one more, and the storage buffers move up inside `lighting.hlsli`: `t9 / s9` the screen occlusion (kTexture, slot 9), `t10, t11, t12` the buffers. t8..t15 are lighting's; a shader that writes one of these registers itself breaks. SDL_GPU puts fragment storage buffers right after the shader's textures, so their HLSL registers follow the highest texture register. Texture slots below 8 that a material does not use are filled by materials' `prepare`. The C++ mirror of the block is in `system/lighting_system.hpp` (static_asserts on its size; the uniform data is the block without the light array in clustered mode).
 
 Functions (stable):
 
@@ -99,6 +99,16 @@ bool blocked = blocker < uvz.z - lightingShadows[cascade].params.x;
 
 `position` is world space, `normal` the normalized geometric normal (the anti-acne offset is applied inside), `view` points from the surface to the camera. Results are linear HDR radiance without fog.
 
+## Screen occlusion
+
+A post effect of the stage `kLight` (`docs/postfx.md`) can tell how much light reaches each pixel: ambient light (r) and light of the first directional light (g). The darkening then hits only the light that is blocked, which an effect on the finished picture cannot do.
+
+- `light_screen_occlusion 1` before the start (a config file, the command line). It adds one texture to every lit shader through a define; off, the shaders are the ones without it. An effect that is on without the variable does not run, and the renderer says so once.
+- `IRenderer` does the rest: it draws the surface pass, runs the effects and calls `setScreenOcclusion(image)` before the colour pass. Without an effect it sets nothing, and all light arrives.
+- `evaluateLights()` and `evaluateLightsSpecular()` use it. A shader that adds up its own lights multiplies them by `lightingScreenOcclusion(position)`: `.x` for ambient light, `.y` for the first directional light.
+- The place on the screen follows from the world position. A shader that draws somewhere else (a weapon with a field of view of its own) sets `lightingScreenUv = input.position.xy / viewport` before, or `lightingScreenOccluded = false` to take none.
+- The image knows the opaque scene. A transparent surface gets the value of what is behind it: set `lightingScreenOccluded = false` in its shader when that shows.
+
 ## Variables
 
 | Name | Type | Default | |
@@ -109,6 +119,7 @@ bool blocked = blocker < uvz.z - lightingShadows[cascade].params.x;
 | `shadow_cascades` | int 1..4 | 4 | |
 | `shadow_atlas_size` | int 256..16384 | 4096 | Rounded down to a power of two and to the device's limit |
 | `shadow_bias` | float 0..10 | 1 | Multiplies every bias |
+| `light_screen_occlusion` | bool | 0 | See Screen occlusion. Read once, in `initialize` |
 
 Read at each `prepare`; a change of the atlas size or light capacity recreates the GPU objects (the bindings follow).
 

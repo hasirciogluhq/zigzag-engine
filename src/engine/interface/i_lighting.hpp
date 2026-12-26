@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <glm/mat4x4.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 namespace zigzag {
@@ -41,16 +42,19 @@ class IVars;
 // i_materials.hpp: fragment b0 view block and b1 material parameters are not lighting's, t0..t7 are material textures):
 //   fragment uniform block b2 space3            the light block (kLightingUniformSlot)
 //   fragment texture + COMPARISON sampler t8/s8 the shadow atlas (kLightingShadowAtlasSlot): a depth texture read
-//                                                with SampleCmpLevelZero (less-equal); t9 is reserved for the
-//                                                environment (not used yet), t10..t15 stay lighting's
+//                                                with SampleCmpLevelZero (less-equal); t9..t15 stay lighting's
+//   fragment texture + sampler t9/s9            the screen occlusion (kLightingScreenOcclusionSlot), only with
+//                                                light_screen_occlusion
 //   fragment storage buffers                    lights, cluster ranges, light index list (bindStorageBuffer slots
 //                                                0, 1, 2), only when clustered(). SDL_GPU places them right after
-//                                                the shader's textures: HLSL registers t9, t10, t11 today.
+//                                                the shader's textures: HLSL registers t9, t10, t11 (t10, t11, t12
+//                                                with light_screen_occlusion).
 // Fog is not bound by lighting: it lives in the renderer's view block; LightingFrame_t::fog hands the values over.
 
 inline constexpr uint32_t kLightingUniformSlot = 2;       // fragment uniform slot of the light block
 inline constexpr uint32_t kLightingShadowAtlasSlot = 8;   // fragment texture slot of the shadow atlas
-inline constexpr uint32_t kLightingLightsSlot = 0;        // fragment storage buffer slots (bindStorageBuffer)
+inline constexpr uint32_t kLightingScreenOcclusionSlot = 9;  // fragment texture slot of the screen occlusion
+inline constexpr uint32_t kLightingLightsSlot = 0;       // fragment storage buffer slots (bindStorageBuffer)
 inline constexpr uint32_t kLightingClustersSlot = 1;
 inline constexpr uint32_t kLightingIndicesSlot = 2;
 
@@ -148,6 +152,7 @@ struct LightingView_t {
     float farPlane = 100.0f;
     uint32_t width = 0;  // viewport in pixels (sets the cluster tile rows); 0: 16 x 9 tiles
     uint32_t height = 0;
+    glm::vec2 jitter{0.0f};  // how far the picture is moved against `projection`: pixels, +x right, +y down
 };
 
 // The froxel grid: tilesX x tilesY screen tiles (NDC, row 0 at the top) x `slices` depth slices, spaced
@@ -254,7 +259,8 @@ struct LightingDesc_t {
     IGraphics* graphics = nullptr;  // nullptr: CPU only (prepare works, upload and bindings do nothing)
     IShaders* shaders = nullptr;    // kept for later (probe filtering); may be nullptr
     // light_max (int, 256), shadow_quality (int 0..3, 2), shadow_distance (float, 60), shadow_cascades (int 1..4, 4),
-    // shadow_atlas_size (int, 4096), shadow_bias (float, 1). nullptr: the defaults.
+    // shadow_atlas_size (int, 4096), shadow_bias (float, 1), light_screen_occlusion (bool, false; read in initialize).
+    // nullptr: the defaults.
     IVars* vars = nullptr;
 };
 
@@ -304,7 +310,8 @@ public:
     // What lit shaders read, for bindLighting() (empty without a device). Valid until the next initialize / shutdown;
     // the uniform bytes change with every prepare().
     [[nodiscard]] virtual std::span<const LightingBinding_t> bindings() const = 0;
-    // Defines a lit shader must be compiled with (empty in clustered mode; ZIGZAG_LIGHTING_UNIFORM_LIGHTS otherwise).
+    // Defines a lit shader must be compiled with: ZIGZAG_LIGHTING_UNIFORM_LIGHTS when not clustered,
+    // ZIGZAG_LIGHTING_SCREEN_OCCLUSION with light_screen_occlusion. They do not change until the next initialize().
     [[nodiscard]] virtual std::vector<ShaderDefine_t> shaderDefines() const = 0;
     [[nodiscard]] virtual bool clustered() const = 0;
 
@@ -314,6 +321,11 @@ public:
     [[nodiscard]] virtual std::span<const uint32_t> clusterIndices() const = 0;
 
     [[nodiscard]] virtual LightingStats_t stats() const = 0;
+
+    // How much light reaches each pixel of the view that is drawn next, a texture that covers it: r ambient, g the first
+    // directional light (1: all of it). Changes bindings(); stays until the next call. Invalid: all light everywhere.
+    // false: light_screen_occlusion was off in initialize(), the lit shaders have no such texture and nothing changes.
+    virtual bool setScreenOcclusion(GpuTextureHandle_t image) = 0;
 };
 
 inline constexpr char kLightingInterface[] = "Lighting001";

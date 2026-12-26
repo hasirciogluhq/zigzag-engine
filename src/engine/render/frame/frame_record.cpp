@@ -82,7 +82,8 @@ GpuTextureHandle_t CRenderSystem::recordSurface(View_t& view, const MaterialView
     }
     constexpr glm::vec4 kNothing{0.0f, 0.0f, 1.0f, -1.0f};  // as in postfx_surface.hlsli: no surface drawn here
     GpuRenderPassDesc_t pass{.colorCount = 1,
-                             .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kDontCare},
+                             .depth = {.texture = depth, .load = EGpuLoadOp::kClear,
+                                       .store = view.wantsLight ? EGpuStoreOp::kStore : EGpuStoreOp::kDontCare},
                              .debugName = "render-surface"};
     pass.colors[0] = {.texture = surface, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore, .clearColor = kNothing};
     graphics.beginRenderPass(pass);
@@ -179,6 +180,9 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     const MaterialViewBlock_t block = viewBlock(view.projection * view.desc.view, view.eye, m_frame.timeSeconds,
                                                 m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
     SceneImages_t images{.hdr = hdr, .depth = depth, .surface = recordSurface(view, block, depth)};
+    if (m_lighting != nullptr) {
+        recordLight(view, images);
+    }
 
     GpuRenderPassDesc_t pass{.colorCount = 1,
                              .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
@@ -238,6 +242,38 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     }
 }
 
+PostRenderDesc_t CRenderSystem::postDesc(const View_t& view, const SceneImages_t& images) const {
+    return {.stack = view.desc.postStack,
+            .input = images.hdr,
+            .depth = images.depth,
+            .time = m_frame.timeSeconds,
+            .camera = {.position = view.eye, .nearPlane = view.nearPlane, .farPlane = view.farPlane, .orthographic = view.orthographic},
+            .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
+            .view = view.desc.view,
+            .projection = view.projection,
+            .surface = images.surface,
+            .motion = images.motion,
+            .previousView = view.last.view,
+            .previousProjection = view.last.projection,
+            .jitter = view.now.jitter,
+            .previousJitter = view.last.jitter,
+            .deltaSeconds = view.deltaSeconds,
+            .historyId = view.desc.historyId,
+            .historyValid = view.historyValid,
+            .opaque = images.opaque,
+            .historyFrames = view.now.frames};
+}
+
+// Between the surface pass and the colour pass: how much light reaches each pixel, for the lit shaders of the colour pass.
+void CRenderSystem::recordLight(const View_t& view, const SceneImages_t& images) {
+    GpuTextureHandle_t occlusion;
+    if (view.wantsLight && images.surface.valid()) {
+        ZIGZAG_PROFILE_SCOPE("render light effects");
+        occlusion = m_postfx->renderLight(postDesc(view, images));
+    }
+    m_lighting->setScreenOcclusion(occlusion);
+}
+
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
 // its target); without postfx the HDR image is blitted there as it is.
 void CRenderSystem::resolveOutput(View_t& view, const SceneImages_t& images) {
@@ -247,26 +283,7 @@ void CRenderSystem::resolveOutput(View_t& view, const SceneImages_t& images) {
         graphics.blitTexture({.texture = images.hdr}, view.rect, EGpuFilter::kLinear);
         return;
     }
-    PostRenderDesc_t post{.stack = view.desc.postStack,
-                          .input = images.hdr,
-                          .depth = images.depth,
-                          .time = m_frame.timeSeconds,
-                          .camera = {.position = view.eye, .nearPlane = view.nearPlane, .farPlane = view.farPlane,
-                                     .orthographic = view.orthographic},
-                          .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
-                          .view = view.desc.view,
-                          .projection = view.projection,
-                          .surface = images.surface,
-                          .motion = images.motion,
-                          .previousView = view.last.view,
-                          .previousProjection = view.last.projection,
-                          .jitter = view.now.jitter,
-                          .previousJitter = view.last.jitter,
-                          .deltaSeconds = view.deltaSeconds,
-                          .historyId = view.desc.historyId,
-                          .historyValid = view.historyValid,
-                          .opaque = images.opaque,
-                          .historyFrames = view.now.frames};
+    PostRenderDesc_t post = postDesc(view, images);
     if (view.wholeTarget) {
         post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
         post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;

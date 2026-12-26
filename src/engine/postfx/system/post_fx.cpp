@@ -271,7 +271,7 @@ std::string namesFault(const PostEffectDesc_t& desc) {
         if (!std::isfinite(read.fallback) || std::abs(read.fallback) > kLargestHalf) {
             return std::format("the fallback of '{}' is not a finite half float", read.image);
         }
-        if (std::ranges::contains(desc.prePasses, read.image, &PostPassDesc_t::publish)) {
+        if (read.image != kPostLightOcclusion && std::ranges::contains(desc.prePasses, read.image, &PostPassDesc_t::publish)) {
             return std::format("it reads '{}', which it publishes itself: read a pre-pass through 'images'", read.image);
         }
     }
@@ -282,6 +282,23 @@ std::string namesFault(const PostEffectDesc_t& desc) {
     }
     if (desc.imagesOnly && std::ranges::all_of(desc.prePasses, [](const PostPassDesc_t& pass) { return pass.publish.empty(); })) {
         return "it is 'imagesOnly' but publishes no image";
+    }
+    if (desc.stage != EPostStage::kLight && std::ranges::contains(desc.prePasses, kPostLightOcclusion, &PostPassDesc_t::publish)) {
+        return std::format("it publishes '{}', which only an effect of the stage kLight can", kPostLightOcclusion);
+    }
+    return {};
+}
+
+// "": the effect has nothing that is not there yet before the scene is lit.
+std::string lightFault(const PostEffectDesc_t& desc) {
+    if (desc.stage != EPostStage::kLight) {
+        return {};
+    }
+    if (!desc.imagesOnly) {
+        return "it is of the stage kLight, where there is no picture to change: set imagesOnly";
+    }
+    if (desc.needs != EPostNeed::kNone && desc.needs != EPostNeed::kSurface) {
+        return "it is of the stage kLight, which can only need kSurface: motion, jitter and the opaque picture come later";
     }
     return {};
 }
@@ -643,6 +660,9 @@ std::string CPostFx::cycleFault(const PostEffectDesc_t& desc) const {
                 continue;
             }
             for (const PostRead_t& read : effect.reads) {
+                if (read.image == kPostLightOcclusion) {
+                    continue;  // a chain in run order, not a circle: each takes what the one before it made
+                }
                 if (std::ranges::contains(desc.prePasses, read.image, &PostPassDesc_t::publish)) {
                     return std::format("a circle: it needs '{}' of '{}', which needs its '{}'", names[i], effect.name, read.image);
                 }
@@ -680,7 +700,10 @@ bool CPostFx::registerEffect(const PostEffectDesc_t& desc) {
         fail("registerEffect '" + desc.name + "': too many parameters");
         return false;
     }
-    std::string fault = passFault(desc);
+    std::string fault = lightFault(desc);
+    if (fault.empty()) {
+        fault = passFault(desc);
+    }
     if (fault.empty()) {
         fault = cycleFault(desc);
     }

@@ -86,7 +86,8 @@ private:
         LightingFrame_t lighting;
         std::vector<Batch_t> color;
         std::vector<std::vector<Batch_t>> shadows;  // per lighting.shadowViews
-        bool wantsSurface = false;                  // an effect of its stack has EPostNeed::kSurface
+        bool wantsSurface = false;                  // an effect of its stack has EPostNeed::kSurface, or wantsLight
+        bool wantsLight = false;                    // an effect of its stack is of the stage kLight, and lighting reads its image
         std::vector<Batch_t> surface;
         bool wantsMotion = false;  // an effect of its stack has EPostNeed::kMotion, and there is a last frame
         std::vector<Batch_t> motion;
@@ -138,11 +139,14 @@ private:
     void buildViewBatches();
     void recordView(View_t& view, size_t index);
     void recordShadows(View_t& view);
-    // The view's surface image; `depth` is used for the depth test and holds nothing after it. Invalid: not wanted, or failed.
+    // The view's surface image; `depth` holds the depth of the opaque scene after it when the light effects want it, otherwise
+    // nothing. Invalid: not wanted, or failed.
     [[nodiscard]] GpuTextureHandle_t recordSurface(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
     // Where each pixel was one frame ago, from the finished depth. Invalid: not wanted, no last frame, or failed.
     [[nodiscard]] GpuTextureHandle_t recordMotion(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
     [[nodiscard]] GpuTextureHandle_t recordOpaque(const View_t& view, GpuTextureHandle_t hdr);
+    void recordLight(const View_t& view, const SceneImages_t& images);
+    [[nodiscard]] PostRenderDesc_t postDesc(const View_t& view, const SceneImages_t& images) const;
     void resolveOutput(View_t& view, const SceneImages_t& images);
     [[nodiscard]] LightingView_t lightingView(const View_t& view) const;
     [[nodiscard]] bool instancingEnabled() const;
@@ -204,6 +208,7 @@ private:
     std::vector<PreviousDraw_t> m_previous;  // per item; empty: no view wants motion
     bool m_sharedMotionReported = false;   // two draws with one motionId are reported once
     bool m_sharedHistoryReported = false;  // two views with one historyId are reported once
+    bool m_lightStageReported = false;     // a kLight effect without light_screen_occlusion is reported once
 
     RenderCaps_t m_caps;
     RenderStats_t m_stats;

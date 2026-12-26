@@ -112,6 +112,7 @@ public:
     std::span<const ClusterRange_t> clusterRanges() const override { return m_ranges; }
     std::span<const uint32_t> clusterIndices() const override { return m_indices; }
     LightingStats_t stats() const override;
+    bool setScreenOcclusion(GpuTextureHandle_t image) override;
 
 private:
     struct Slot_t {
@@ -164,6 +165,10 @@ private:
     GpuBufferHandle_t m_clusterBuffer;
     GpuBufferHandle_t m_indexBuffer;
     std::vector<LightingBinding_t> m_bindings;
+    bool m_screenOcclusion = false;  // light_screen_occlusion at initialize()
+    GpuTextureHandle_t m_white;      // these two only with it
+    GpuSamplerHandle_t m_screenSampler;
+    GpuTextureHandle_t m_occlusion;  // of the caller; invalid: m_white is bound
 
     LightingUniforms_t m_uniforms{};
     std::vector<GpuLight_t> m_gpuLights;
