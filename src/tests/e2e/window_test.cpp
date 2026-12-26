@@ -1219,6 +1219,7 @@ TEST_F(ViewHistory, JitterMovesOnlyThePictureAndAddsUpToZero) {
         EXPECT_LE(std::abs(now.jitter.y), 0.5f);
         EXPECT_NE(now.jitter, next.jitter);
         EXPECT_EQ(next.previousJitter, now.jitter);
+        EXPECT_EQ(next.historyFrames, now.historyFrames + 1);
         EXPECT_TRUE(sameBits(next.previousProjection, now.projection));
         EXPECT_EQ(now.sun.matrices, next.sun.matrices) << "shadows do not move with the jitter";
         // A point of the scene is drawn `jitter` pixels to the right and down.

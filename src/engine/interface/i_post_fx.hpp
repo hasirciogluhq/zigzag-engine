@@ -287,6 +287,7 @@ struct PostRenderDesc_t {
     // Of the size of `input`: the picture before its transparent draws, for effects with kOpaque. Invalid: `input`, nothing
     // transparent was drawn. IRenderer fills it.
     GpuTextureHandle_t opaque;
+    uint32_t historyFrames = 0;  // frames of this view before this one, for patterns that change with every frame
 };
 
 struct PostFxDesc_t {

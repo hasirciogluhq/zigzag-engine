@@ -265,7 +265,8 @@ void CRenderSystem::resolveOutput(View_t& view, const SceneImages_t& images) {
                           .deltaSeconds = view.deltaSeconds,
                           .historyId = view.desc.historyId,
                           .historyValid = view.historyValid,
-                          .opaque = images.opaque};
+                          .opaque = images.opaque,
+                          .historyFrames = view.now.frames};
     if (view.wholeTarget) {
         post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
         post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;
