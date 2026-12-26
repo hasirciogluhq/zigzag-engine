@@ -90,6 +90,16 @@ private:
         std::vector<Batch_t> surface;
         bool wantsMotion = false;  // an effect of its stack has EPostNeed::kMotion, and there is a last frame
         std::vector<Batch_t> motion;
+        bool wantsOpaque = false;  // an effect of its stack has EPostNeed::kOpaque
+    };
+
+    // What recordView drew, for the post effects. Invalid: not wanted, or it failed.
+    struct SceneImages_t {
+        GpuTextureHandle_t hdr;
+        GpuTextureHandle_t depth;
+        GpuTextureHandle_t surface;
+        GpuTextureHandle_t motion;
+        GpuTextureHandle_t opaque;
     };
 
     enum class EPassKind : uint8_t { kColor, kShadow, kSurface, kMotion };
@@ -132,7 +142,8 @@ private:
     [[nodiscard]] GpuTextureHandle_t recordSurface(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
     // Where each pixel was one frame ago, from the finished depth. Invalid: not wanted, no last frame, or failed.
     [[nodiscard]] GpuTextureHandle_t recordMotion(View_t& view, const MaterialViewBlock_t& block, GpuTextureHandle_t depth);
-    void resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface, GpuTextureHandle_t motion);
+    [[nodiscard]] GpuTextureHandle_t recordOpaque(const View_t& view, GpuTextureHandle_t hdr);
+    void resolveOutput(View_t& view, const SceneImages_t& images);
     [[nodiscard]] LightingView_t lightingView(const View_t& view) const;
     [[nodiscard]] bool instancingEnabled() const;
     [[nodiscard]] std::array<const PreparedTable_t*, kDrawSlotCount> tablesOf(EPassKind kind) const;

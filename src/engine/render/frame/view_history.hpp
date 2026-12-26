@@ -44,6 +44,9 @@ private:
 // The places are spread evenly and add up to 0.
 [[nodiscard]] glm::vec2 jitterOffset(uint32_t frame, uint32_t samples);
 
+// The length of the pattern for a picture of `size` that is shown at `outputSize`: `samples` for each pixel of the output.
+[[nodiscard]] uint32_t jitterSamplesAt(uint32_t samples, const glm::uvec2& size, const glm::uvec2& outputSize);
+
 // The projection with the picture moved by `jitter` pixels (+x right, +y down). size: of the picture.
 [[nodiscard]] glm::mat4 jitterProjection(const glm::mat4& projection, const glm::vec2& jitter, const glm::uvec2& size);
 

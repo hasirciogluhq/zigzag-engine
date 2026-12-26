@@ -1,6 +1,7 @@
 #include "engine/render/frame/view_history.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace zigzag {
 namespace {
@@ -68,6 +69,15 @@ glm::vec2 jitterOffset(uint32_t frame, uint32_t samples) {
         sum += haltonPoint(i);
     }
     return haltonPoint(frame % samples + 1) - sum / static_cast<float>(samples);
+}
+
+uint32_t jitterSamplesAt(uint32_t samples, const glm::uvec2& size, const glm::uvec2& outputSize) {
+    constexpr float kMostSamples = 255.0f;
+    const glm::vec2 enlarged = glm::vec2{outputSize} / glm::vec2{size};
+    if (enlarged.x * enlarged.y <= 1.0f) {
+        return samples;
+    }
+    return std::max(samples, static_cast<uint32_t>(std::min(std::round(static_cast<float>(samples) * enlarged.x * enlarged.y), kMostSamples)));
 }
 
 glm::mat4 jitterProjection(const glm::mat4& projection, const glm::vec2& jitter, const glm::uvec2& size) {

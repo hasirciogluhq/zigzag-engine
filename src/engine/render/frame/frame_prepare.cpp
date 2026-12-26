@@ -116,6 +116,7 @@ void CRenderSystem::resolveViews(const std::optional<GpuFrame_t>& frame) {
         view.orthographic = planes.orthographic;
         const PostNeeds_t needs = m_postfx != nullptr ? m_postfx->needs(desc.postStack, view.eye) : PostNeeds_t{};
         view.wantsSurface = hasFlag(needs.flags, EPostNeed::kSurface);
+        view.wantsOpaque = hasFlag(needs.flags, EPostNeed::kOpaque);
         resolveHistory(view, needs);
         const bool motion = hasFlag(needs.flags, EPostNeed::kMotion) && view.desc.historyId != 0;
         view.wantsMotion = motion && view.historyValid;
@@ -140,7 +141,7 @@ void CRenderSystem::resolveHistory(View_t& view, const PostNeeds_t& needs) {
     view.now = {.id = id, .size = {view.hdrWidth, view.hdrHeight}, .outputSize = {view.rect.width, view.rect.height}, .view = view.desc.view,
                 .steadyProjection = view.desc.projection, .time = m_frame.timeSeconds, .frames = last != nullptr ? last->frames + 1 : 0};
     if (id != 0 && hasFlag(needs.flags, EPostNeed::kJitter)) {
-        view.now.jitter = jitterOffset(view.now.frames, needs.jitterSamples);
+        view.now.jitter = jitterOffset(view.now.frames, jitterSamplesAt(needs.jitterSamples, view.now.size, view.now.outputSize));
         view.projection = jitterProjection(view.desc.projection, view.now.jitter, view.now.size);
     }
     view.now.projection = view.projection;

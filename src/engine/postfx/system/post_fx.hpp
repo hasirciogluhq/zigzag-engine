@@ -166,6 +166,7 @@ struct FrameUniforms_t {
 struct PostFrameInfo_t {
     GpuTextureHandle_t depth;
     glm::uvec2 inputSize{0};
+    glm::uvec2 outputSize{0};
     bool hasDepth = false;
     float time = 0.0f;
     int quality = 1;

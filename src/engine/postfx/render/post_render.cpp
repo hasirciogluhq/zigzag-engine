@@ -693,6 +693,7 @@ void CPostFx::render(const PostRenderDesc_t& desc) {
     ++m_renderCount;
     m_frame = {.depth = desc.depth,
                .inputSize = {inputInfo.width, inputInfo.height},
+               .outputSize = {output.width, output.height},
                .hasDepth = desc.depth.valid() && m_graphics->textureInfo(desc.depth).width > 0,
                .time = desc.time,
                .quality = quality(),
@@ -862,7 +863,9 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
     const PostEffect_t& effect = m_effects[index];
     std::vector<glm::uvec2> sizes;
     for (const PostPassDesc_t& desc : effect.prePasses) {
-        const glm::uvec2 full = desc.sourceSize ? glm::uvec2{last.source.width, last.source.height} : m_frame.inputSize;
+        const glm::uvec2 full = desc.outputSize   ? m_frame.outputSize
+                                : desc.sourceSize ? glm::uvec2{last.source.width, last.source.height}
+                                                  : m_frame.inputSize;
         sizes.emplace_back(passExtent(desc.width, full.x, desc, desc.widthHalvings), passExtent(desc.height, full.y, desc, desc.heightHalvings));
     }
     const std::vector<PostImage_t> kept = keptImages(index, sizes, last.historyValid);
@@ -878,6 +881,10 @@ void CPostFx::runPasses(uint32_t index, std::span<const PostSetting_t* const> la
         }
         if (hasFlag(effect.needs, EPostNeed::kMotion)) {
             list.push_back(sceneImage(m_frame.desc->motion, m_zero));
+        }
+        if (hasFlag(effect.needs, EPostNeed::kOpaque)) {
+            const GpuTextureHandle_t opaque = m_frame.desc->opaque;
+            list.push_back(sceneImage(opaque.valid() ? opaque : m_frame.desc->input, m_white));
         }
         list.insert(list.end(), reads.begin(), reads.end());
         list.insert(list.end(), kept.begin(), kept.end());

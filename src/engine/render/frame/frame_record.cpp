@@ -146,6 +146,18 @@ GpuTextureHandle_t CRenderSystem::recordMotion(View_t& view, const MaterialViewB
     return motion;
 }
 
+// A copy of the picture so far, between the opaque draws and the rest.
+GpuTextureHandle_t CRenderSystem::recordOpaque(const View_t& view, GpuTextureHandle_t hdr) {
+    IGraphics& graphics = *m_graphics;
+    const GpuTextureHandle_t opaque = m_targets.acquire(graphics, ETargetUse::kOpaque, view.hdrWidth, view.hdrHeight, kHdrFormat);
+    if (!opaque.valid()) {
+        fail(std::string{"could not create the view's opaque image: "} + graphics.lastError());
+        return {};
+    }
+    graphics.copyTexture({.texture = hdr}, {.texture = opaque});
+    return opaque;
+}
+
 void CRenderSystem::recordView(View_t& view, size_t index) {
     ZIGZAG_PROFILE_SCOPE("render view");
     IGraphics& graphics = *m_graphics;
@@ -166,7 +178,7 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     }
     const MaterialViewBlock_t block = viewBlock(view.projection * view.desc.view, view.eye, m_frame.timeSeconds,
                                                 m_lighting != nullptr ? &view.lighting.fog : nullptr, view.hdrWidth, view.hdrHeight);
-    const GpuTextureHandle_t surface = recordSurface(view, block, depth);
+    SceneImages_t images{.hdr = hdr, .depth = depth, .surface = recordSurface(view, block, depth)};
 
     GpuRenderPassDesc_t pass{.colorCount = 1,
                              .depth = {.texture = depth, .load = EGpuLoadOp::kClear, .store = EGpuStoreOp::kStore},
@@ -189,14 +201,22 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     };
     const auto overlay = startOf(EMaterialQueue::kOverlay);
     auto next = view.color.begin();
-    if (std::ranges::any_of(view.color, [](const Batch_t& batch) { return batch.material->sceneDepth; })) {
-        // The opaque scene first, its depth into a texture, then the rest in a second pass over the same targets.
-        next = startOf(EMaterialQueue::kTransparent);
+    const auto transparent = startOf(EMaterialQueue::kTransparent);
+    const bool readsDepth = std::ranges::any_of(view.color, [](const Batch_t& batch) { return batch.material->sceneDepth; });
+    const bool keepsOpaque = view.wantsOpaque && (transparent != view.color.end() || m_worldText.glyphCount() > 0 || m_lines.lineCount() > 0);
+    if (readsDepth || keepsOpaque) {
+        // The opaque scene first, its depth or its picture into a texture, then the rest in a second pass over the same targets.
+        next = transparent;
         recordBatches(context, std::span{view.color.begin(), next});
         graphics.endRenderPass();
-        context.sceneDepth = m_sceneDepth.record(graphics, *m_shaders, m_targets, depth, view.hdrWidth, view.hdrHeight,
-                                                 view.projection, m_stats, m_lastError);
-        context.sceneDepthSampler = m_sceneDepth.sampler();
+        if (keepsOpaque) {
+            images.opaque = recordOpaque(view, hdr);
+        }
+        if (readsDepth) {
+            context.sceneDepth = m_sceneDepth.record(graphics, *m_shaders, m_targets, depth, view.hdrWidth, view.hdrHeight,
+                                                     view.projection, m_stats, m_lastError);
+            context.sceneDepthSampler = m_sceneDepth.sampler();
+        }
         pass.colors[0].load = EGpuLoadOp::kLoad;
         pass.depth.load = EGpuLoadOp::kLoad;
         pass.debugName = "render-transparent";
@@ -211,7 +231,8 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
     recordBatches(context, std::span{overlay, view.color.end()});
     graphics.endRenderPass();
 
-    resolveOutput(view, hdr, depth, surface, recordMotion(view, block, depth));
+    images.motion = recordMotion(view, block, depth);
+    resolveOutput(view, images);
     if (view.desc.historyId != 0) {
         m_histories.store(view.now);
     }
@@ -219,32 +240,32 @@ void CRenderSystem::recordView(View_t& view, size_t index) {
 
 // postfx finishes the HDR image into the view's rectangle (through a pooled image when the view covers only part of
 // its target); without postfx the HDR image is blitted there as it is.
-void CRenderSystem::resolveOutput(View_t& view, GpuTextureHandle_t hdr, GpuTextureHandle_t depth, GpuTextureHandle_t surface,
-                                  GpuTextureHandle_t motion) {
+void CRenderSystem::resolveOutput(View_t& view, const SceneImages_t& images) {
     ZIGZAG_PROFILE_SCOPE("render post effects");
     IGraphics& graphics = *m_graphics;
     if (m_postfx == nullptr) {
-        graphics.blitTexture({.texture = hdr}, view.rect, EGpuFilter::kLinear);
+        graphics.blitTexture({.texture = images.hdr}, view.rect, EGpuFilter::kLinear);
         return;
     }
     PostRenderDesc_t post{.stack = view.desc.postStack,
-                          .input = hdr,
-                          .depth = depth,
+                          .input = images.hdr,
+                          .depth = images.depth,
                           .time = m_frame.timeSeconds,
                           .camera = {.position = view.eye, .nearPlane = view.nearPlane, .farPlane = view.farPlane,
                                      .orthographic = view.orthographic},
                           .sun = view.lighting.sun,  // recordView drew this view's shadows into the atlas last
                           .view = view.desc.view,
                           .projection = view.projection,
-                          .surface = surface,
-                          .motion = motion,
+                          .surface = images.surface,
+                          .motion = images.motion,
                           .previousView = view.last.view,
                           .previousProjection = view.last.projection,
                           .jitter = view.now.jitter,
                           .previousJitter = view.last.jitter,
                           .deltaSeconds = view.deltaSeconds,
                           .historyId = view.desc.historyId,
-                          .historyValid = view.historyValid};
+                          .historyValid = view.historyValid,
+                          .opaque = images.opaque};
     if (view.wholeTarget) {
         post.output = view.swapchain ? GpuTextureHandle_t{} : view.target;
         post.encodeSrgb = !view.swapchain && view.desc.encodeSrgb;

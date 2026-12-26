@@ -1262,6 +1262,17 @@ TEST_F(ViewHistory, JitterMovesOnlyThePictureAndAddsUpToZero) {
     const HistoryFrame_t plain = draw({desc}, {item}).at(0);
     EXPECT_TRUE(sameBits(plain.desc.projection, desc.projection));
     EXPECT_EQ(plain.desc.jitter, glm::vec2{0.0f});
+
+    // A picture of a quarter of the pixels needs four times as many places.
+    vars->set("render_scale", 0.5f);
+    vars->commit();
+    const ViewDesc_t small = view(into, 9);
+    std::vector<glm::vec2> places;
+    for (int i = 0; i < 33; ++i) {
+        places.push_back(draw({small}, {item}).at(0).desc.jitter);
+    }
+    EXPECT_EQ(places[32], places[0]);
+    EXPECT_EQ(std::ranges::count(places, places[0]), 2);
 }
 
 // The same scene with and without an id, when no effect wants a history: the same passes and the same picture.
@@ -1660,6 +1671,49 @@ TEST_F(Surface, WithoutAnEffectThatWantsItNothingIsDrawnOrMade) {
     EXPECT_EQ(on.batches, off.batches);
     EXPECT_EQ(on.instances, off.instances);
     EXPECT_TRUE(texels(into) == with) << "the pass must not change the picture";
+}
+
+TEST_F(Surface, AnEffectCanReadThePictureBeforeTheTransparentDraws) {
+    static constexpr char kOpaque[] = "window_test_opaque";
+    std::ignore = postfx->registerEffect({.name = kOpaque,
+                                          .shader = "test_postfx_opaque",
+                                          .parameters = {{.name = "mode", .type = EPostParamType::kInt, .defaultValue = 0}},
+                                          .prePasses = {{.entry = "compute_opaque", .compute = true, .outputSize = true}},
+                                          .needs = EPostNeed::kOpaque});
+    ASSERT_TRUE(postfx->setEnabled(stack, kEffect, false));
+    ASSERT_TRUE(postfx->setEnabled(stack, kOpaque, true)) << postfx->lastError();
+    const DrawItem_t wall{.mesh = quad(), .material = material("unlit", {1.0f, 0.0f, 0.0f, 1.0f})};
+    const DrawItem_t glass{.mesh = quad(), .material = material("window_test_blend", {0.0f, 0.0f, 1.0f, 0.5f}),
+                           .transform = glm::translate(glm::mat4{1.0f}, {0.0f, 0.0f, 1.0f})};
+    const glm::vec4 red{1.0f, 0.0f, 0.0f, 1.0f};
+    for (const float scale : {1.0f, 0.5f}) {
+        SCOPED_TRACE(scale);
+        vars->set("render_scale", scale);
+        vars->commit();
+        const ViewDesc_t from = view(floatTarget());
+        const auto shown = [&](int mode, const std::vector<DrawItem_t>& items) {
+            EXPECT_TRUE(postfx->setInt(stack, kOpaque, "mode", mode));
+            EXPECT_TRUE(settle([&] {
+                renderer->setView(from);
+                renderer->submit(items);
+            }));
+            return texels(from.target)[kCentre];
+        };
+        for (const int mode : {0, 1}) {
+            EXPECT_EQ(shown(mode, {wall, glass}), red) << mode;
+        }
+        EXPECT_EQ(renderer->stats().passes, 2u) << "the picture is copied between the opaque draws and the others";
+        EXPECT_GT(shown(2, {wall, glass}).b, 0.4f);
+        EXPECT_EQ(shown(0, {wall}), red);
+        EXPECT_EQ(renderer->stats().passes, 1u) << "nothing transparent: no copy";
+    }
+    ASSERT_TRUE(postfx->setEnabled(stack, kOpaque, false));
+    ASSERT_TRUE(settle([&] {
+        renderer->setView(view(floatTarget()));
+        renderer->submit(wall);
+        renderer->submit(glass);
+    }));
+    EXPECT_EQ(renderer->stats().passes, 1u);
 }
 
 TEST_F(Surface, TheMatricesOfTheLastFrameAndTheJitterReachTheShader) {

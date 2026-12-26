@@ -11,7 +11,7 @@ inline constexpr EGpuFormat kHdrFormat = EGpuFormat::kRgba16Float;
 inline constexpr EGpuFormat kSurfaceFormat = EGpuFormat::kRgba16Float;  // surfaceOutput() in material_common.hlsli
 inline constexpr EGpuFormat kMotionFormat = EGpuFormat::kRg16Float;     // motion_common.hlsli
 
-enum class ETargetUse : uint8_t { kHdr, kDepth, kOutput, kSceneDepth, kSurface, kMotion };
+enum class ETargetUse : uint8_t { kHdr, kDepth, kOutput, kSceneDepth, kSurface, kMotion, kOpaque };
 
 // Textures by use, size and format, kept while they are used: the HDR colour and depth of each view, the
 // intermediate image of a view that covers part of its target. Views are recorded one after another, so views of

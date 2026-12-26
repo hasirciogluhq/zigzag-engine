@@ -117,6 +117,7 @@ desc.prePasses = {{.entry = "fragment_table", .width = 1024, .height = 32},     
 - `postfx_passes.hlsli` declares the images: number n is `postPass<n>` at `t7 + n`, with linear filtering (use `Load` for exact texels; 32 bit float images are never filtered). An image cannot be read by the pass that draws it.
 - `.images` lists the pre-passes that a pass reads: `{4, 2}` puts the image of pre-pass 4 into `postPass0` and that of 2 into `postPass1`. Empty means all before it. A pass reads at most 8, so later passes of a longer chain need the list, and so does the effect's own pass (`PostEffectDesc_t::images`).
 - The size counts from the frame's input, the scene picture. With `.sourceSize = true` it counts from the picture that the effect receives, which is larger when `render_scale` is below 1 and an effect before it has already drawn at the output size. A pass that filters the finished picture (antialiasing, sharpening) needs this, or the result is softer.
+- With `.outputSize = true` it counts from the output of `render`: for a pass that enlarges the scene picture itself, or keeps an image as large as the finished picture.
 - `.widthHalvings` and `.heightHalvings` halve one side further, on top of `.halvings`: `{.halvings = 1, .heightHalvings = 1}` is half as wide and a quarter as high as the picture. A side with a fixed size ignores them.
 - `.format` is the format of the image, by default RGBA16F. It must be a colour format that the device can draw into.
 - `.setup` is a function that fills the pass's own uniform block, for constants that are worked out on the CPU (filter weights). It is bound at `b1` in place of the parameters (in a compute pass beside them); the shader declares its own `cbuffer` there. The function gets the sizes, the quality, the `render` argument and `IPostFx`, whose `value()` gives the parameters; `context.effect` is the name of the effect that runs, so one function serves the same effect registered under several names. It returns the bytes used (at most `kGpuMaxUniformBytes`), the rest of the block is 0. Returning 0 skips the pass: its image is white for passes that read it, and is not published.
@@ -157,7 +158,7 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 - With `.imagesOnly = true` an effect has no pass of its own (`entry` is not used, `shader` only for pre-passes that name none). It runs only when an enabled effect after it reads one of its images, so switching the reader off switches the maker off.
 - The publisher off, its shader not ready or its pass skipped: the fallback, without a message. A publisher that runs after the reader, or a name that no registered effect publishes: the fallback, and `lastError()` and the log name the effect and the image once. `.optional = true` on a read says that nobody has to register a publisher, then only the wrong order is reported.
 - Several effects may publish the same name: the last one before the reader counts. This is how a game replaces the bloom of a tone mapping by its own.
-- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, the surface with `kSurface`, the motion with `kMotion`, the reads, the kept images), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
+- `registerEffect` refuses: more than 16 textures in one pass (7 fixed, then the pass's images, the surface with `kSurface`, the motion with `kMotion`, the opaque picture with `kOpaque`, the reads, the kept images), a pass that reads an image not drawn before it, a repeated name, an effect that reads its own image, and effects that need each other's images in a circle (over all registered effects, enabled or not).
 - A picture-sized image costs memory for the whole `render`; publish the small one.
 
 The fixtures are `test_postfx_publish.hlsl` and `test_postfx_read.hlsl`.
@@ -246,7 +247,7 @@ With `.stage = EPostStage::kScene` an effect draws the picture at the size of `P
 
 ### What an effect needs from the renderer
 
-`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view and serves `kSurface`, and for views with a `historyId` also `kMotion` and `kJitter`.
+`.needs` names what the renderer must prepare: `kSurface`, `kMotion`, `kOpaque`, `kJitter` (with `.jitterSamples`). `needs(stack, position)` gives the union of the effects that a `render` at this camera position would run, so a renderer prepares nothing for effects that are off. `PostRenderDesc_t` has the fields for the results. `IRenderer` asks for every view and serves `kSurface` and `kOpaque`, and for views with a `historyId` also `kMotion` and `kJitter`.
 
 With `kSurface` every pass of the effect can read the surface under a pixel: world normal, roughness, reflectance.
 
@@ -295,6 +296,8 @@ float4 fragment_main(PostVertexOut_t input) : SV_Target0 {
 - Who calls `render` without the renderer hands the image over as `PostRenderDesc_t::motion`; without one it is 0.
 
 The fixture is `test_postfx_motion.hlsl`.
+
+With `kOpaque` every pass of the effect can read the scene picture as it was before the transparent draws, text, debug lines and the overlay queue: `sampleOpaque(uv)` of `postfx_opaque.hlsli`, or `POST_IMAGE(postOpaque, n)` in a compute pass. Where it differs from the scene picture, the pixel shows something that the depth and the motion image know nothing about: a tracer, smoke, a pane. An effect that mixes the last frames into the picture lets the new frame count more there. The renderer copies the picture once and splits the colour pass in two for it, only in views that draw something of these. Without them the image is the scene picture itself, and so it is for a `render` without `PostRenderDesc_t::opaque`. The fixture is `test_postfx_opaque.hlsl`.
 
 `IRenderer` also fills `previousView`, `previousProjection`, `jitter`, `previousJitter` and `deltaSeconds`. Shaders read the first four from `postfx_view.hlsli`: `postPreviousView`, `postPreviousProjection`, `postJitter` (`xy` this frame, `zw` the last one, in pixels of the scene picture). They hold the last frame only while `postHistoryValid()`. Both projections contain the jitter of their own frame. A pixel at `uv` whose surface stood still was, in a picture without jitter, at `uv - jitter / size` in this frame and at `previousUv - previousJitter / size` in the last one, where `previousUv` comes from the two previous matrices.
 

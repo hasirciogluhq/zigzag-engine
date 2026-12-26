@@ -98,6 +98,8 @@ enum class EPostNeed : uint8_t {
     // Where the point under each pixel was one frame ago, in every pass of the effect: "postfx_motion.hlsli".
     kMotion = 1 << 1,
     kJitter = 1 << 2,   // the picture moves by less than a pixel each frame
+    // The scene picture before its transparent draws, text and lines, in every pass of the effect: "postfx_opaque.hlsli".
+    kOpaque = 1 << 3,
 };
 
 [[nodiscard]] constexpr EPostNeed operator|(EPostNeed a, EPostNeed b) {
@@ -110,7 +112,9 @@ enum class EPostNeed : uint8_t {
 
 struct PostNeeds_t {
     EPostNeed flags = EPostNeed::kNone;
-    uint32_t jitterSamples = 0;  // the largest of the effects with kJitter; 0: no jitter
+    // The largest of the effects with kJitter; 0: no jitter. IRenderer takes more, up to 255, for a scene picture smaller than
+    // the output: as many for each pixel of the output as without it.
+    uint32_t jitterSamples = 0;
 };
 
 // The size an effect draws the picture at.
@@ -128,8 +132,8 @@ struct PostPassContext_t {
     const IPostFx* postfx = nullptr;  // value(stack, ...) gives the parameters of this render(), volumes blended in
     PostStackId_t stack;
     const PostRenderDesc_t* frame = nullptr;  // the render() argument: time, matrices, camera
-    // The images the pass reads: its pre-pass images (t7 on), the surface (with kSurface), the motion (with kMotion), PostEffectDesc_t::reads, then the
-    // kept images. 0 x 0: a pass that was skipped.
+    // The images the pass reads: its pre-pass images (t7 on), the surface (with kSurface), the motion (with kMotion), the opaque
+    // picture (with kOpaque), PostEffectDesc_t::reads, then the kept images. 0 x 0: a pass that was skipped.
     std::span<const glm::uvec2> imageSizes;
     bool historyValid = false;  // the kept images hold the last frame (postHistoryValid() in the shader)
     // The name the running effect was registered with, for value(): one setup function serves the same effect registered
@@ -174,6 +178,9 @@ struct PostPassDesc_t {
     // Further halvings of one side, on top of `halvings`: a blur along x may read an image that is small only in y.
     uint32_t widthHalvings = 0;
     uint32_t heightHalvings = 0;
+    // Sizes count from the output of render(), before every other choice above: a pass that enlarges a smaller scene picture
+    // itself, or keeps an image of the size the picture will have.
+    bool outputSize = false;
 };
 
 // An image that another effect publishes (PostPassDesc_t::publish).
@@ -277,6 +284,9 @@ struct PostRenderDesc_t {
     // frame and stack. 0: nothing is kept.
     uint32_t historyId = 0;
     bool historyValid = false;  // false: the first frame, or the camera jumped: images of the last frame are not read
+    // Of the size of `input`: the picture before its transparent draws, for effects with kOpaque. Invalid: `input`, nothing
+    // transparent was drawn. IRenderer fills it.
+    GpuTextureHandle_t opaque;
 };
 
 struct PostFxDesc_t {
