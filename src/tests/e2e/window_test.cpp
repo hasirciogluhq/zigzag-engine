@@ -2990,7 +2990,8 @@ TEST_F(Window, MeasuringTheGpuKeepsThePicture) {
     ASSERT_TRUE(vars->set("graphics_gpu_times", true).has_value());
     vars->commit();
     const uint32_t sent = commandBuffersOfAFrame();
-    const std::vector<GpuPassTime_t> times{std::from_range, graphics->gpuTimes()};
+    const std::span<const GpuPassTime_t> passTimes = graphics->gpuTimes();
+    const std::vector<GpuPassTime_t> times(passTimes.begin(), passTimes.end());
     const std::vector<std::byte> measured = graphics->readTexture(into);
     vars->clear("graphics_gpu_times", EVarSource::kUser);
     vars->commit();
