@@ -42,8 +42,9 @@ struct Surface_t {
     float occlusion;
 };
 
-// Tangent-space normal map through a frame built from screen derivatives (meshes carry no tangents). The flat
-// texel (128, 128, 255) decodes to exactly (0, 0, 1), which leaves the normal untouched.
+// Tangent-space normal map through a frame built from screen derivatives (meshes carry no tangents). As glTF: red leans
+// the normal to where u grows, green to where v shrinks. The flat texel (128, 128, 255) decodes to exactly (0, 0, 1),
+// which leaves the normal untouched.
 float3 mappedNormal(float3 n, float3 worldPosition, float2 uv) {
     float3 texel = normal_map.Sample(normal_sampler, uv).xyz * (255.0 / 127.0) - (128.0 / 127.0);
     float2 xy = texel.xy * normal_scale;
@@ -58,8 +59,10 @@ float3 mappedNormal(float3 n, float3 worldPosition, float2 uv) {
     float3 dp1perp = cross(n, dp1);
     float3 t = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float scale = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
-    return normalize(t * scale * xy.x + b * scale * xy.y + n * max(texel.z, 0.0));
+    // ddy goes down the screen: seen from the side n points to, t and b lie against u and v, from the other side along them.
+    float side = dot(cross(dp1, dp2), n) < 0.0 ? -1.0 : 1.0;
+    float scale = side * rsqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    return normalize(t * scale * xy.x - b * scale * xy.y + n * max(texel.z, 0.0));
 }
 
 Surface_t readSurface(MeshOut_t input) {

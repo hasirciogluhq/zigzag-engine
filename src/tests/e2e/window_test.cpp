@@ -1453,6 +1453,39 @@ TEST_F(Surface, ALitNormalMapAndMapsArriveAndUnlitMirrorsNothing) {
     EXPECT_NEAR(plain.y, 0.001f, 0.0001f);
 }
 
+// glTF's rule: red leans the normal to where u grows, green to where v shrinks (up in the picture). It must not matter how the
+// texture lies on the mesh, nor from which side one looks.
+TEST_F(Surface, ANormalMapLeansTheNormalAsGltfSays) {
+    ViewDesc_t from = view(floatTarget());
+    const auto pixel = [&](const std::array<uint8_t, 4>& rgba) {
+        targets.push_back(graphics->createTexture({.width = 1, .height = 1, .format = EGpuFormat::kRgba8Unorm}, std::as_bytes(std::span{rgba})));
+        return targets.back();
+    };
+    const std::array maps{pixel({218, 128, 218, 255}), pixel({128, 218, 218, 255})};
+    constexpr std::array kNames{"red", "green"};
+    for (const bool mirrorU : {false, true}) {
+        for (const bool mirrorV : {false, true}) {
+            const auto corner = [&](float x, float y) {
+                const glm::vec2 uv{x * 0.5f + 0.5f, 0.5f - y * 0.5f};  // v grows downwards
+                return Vertex_t{.position = {x, y, 0.0f}, .normal = {0.0f, 0.0f, 1.0f},
+                                .uv = {mirrorU ? 1.0f - uv.x : uv.x, mirrorV ? 1.0f - uv.y : uv.y}};
+            };
+            const std::array vertices{corner(-1.0f, -1.0f), corner(1.0f, -1.0f), corner(1.0f, 1.0f), corner(-1.0f, 1.0f)};
+            meshes.push_back(renderer->createMesh(makeMeshDesc<Vertex_t, uint32_t>("mapped quad", vertices, std::array<uint32_t, 6>{0, 1, 2, 0, 2, 3})));
+            for (size_t map = 0; map < maps.size(); ++map) {
+                const MaterialId_t lit = material("lit", {1.0f, 1.0f, 1.0f, 1.0f});
+                materials->setTexture(lit, "normal_map", maps[map]);
+                const glm::vec3 lean = map == 0 ? glm::vec3{mirrorU ? -1.0f : 1.0f, 0.0f, 0.0f} : glm::vec3{0.0f, mirrorV ? -1.0f : 1.0f, 0.0f};
+                for (const float side : {1.0f, -1.0f}) {
+                    SCOPED_TRACE(testing::Message() << kNames[map] << ", u mirrored " << mirrorU << ", v mirrored " << mirrorV << ", from z " << side);
+                    from.view = glm::lookAtRH(glm::vec3{0.0f, 0.0f, 3.0f * side}, glm::vec3{0.0f}, glm::vec3{0.0f, 1.0f, 0.0f});
+                    expectNormal(shot(from, {{.mesh = meshes.back(), .material = lit}}, kNormal)[kCentre], glm::vec3{0.0f, 0.0f, 1.0f} + lean, 0.01f);
+                }
+            }
+        }
+    }
+}
+
 // The pairing that no other test has: the vertex shader of a game with a fragment shader of the engine.
 TEST_F(Surface, AMaterialWithoutASurfaceShaderGivesTheNormalOfItsFaces) {
     const MaterialId_t plain = own("window_test_no_surface", false);
